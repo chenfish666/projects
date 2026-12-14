@@ -48,13 +48,16 @@ class PopupController(
     fun allowed(): Boolean = Settings.canDrawOverlays(themed)
 
     /** Shows the card, or refreshes it and restarts its timer when it is already up. */
-    fun show(status: PodsStatus, title: String, subtitle: String? = null): Boolean {
+    /**
+     * @param visibleMs how long the card stays before it closes by itself
+     */
+    fun show(status: PodsStatus, title: String, subtitle: String? = null, visibleMs: Long = VISIBLE_MS): Boolean {
         if (!allowed()) return false
         val view = root ?: create() ?: return false
         view.findViewById<TextView>(R.id.popupTitle).text = title
         bind(view, status, subtitle)
         handler.removeCallbacks(dismissLater)
-        handler.postDelayed(dismissLater, VISIBLE_MS)
+        handler.postDelayed(dismissLater, visibleMs)
         return true
     }
 
@@ -63,18 +66,25 @@ class PopupController(
         root?.let { bind(it, status, null) }
     }
 
-    fun dismiss() {
+    /**
+     * Closes the card: into the island when the levels move on there, otherwise back down.
+     *
+     * @param intoIsland false to always slide the card back down, e.g. when the case was closed
+     */
+    fun dismiss(intoIsland: Boolean = true) {
         handler.removeCallbacks(dismissLater)
         val view = root ?: return
         root = null
-        if (islandFollows()) flyToIsland(view) else slideAway(view)
+        if (intoIsland && islandFollows()) flyToIsland(view) else slideAway(view)
     }
 
+    /** Slides the card back down, taking as long as HyperOS's own headphone card does (0.32 s). */
     private fun slideAway(view: View) {
         view.findViewById<View>(R.id.popupCard).animate()
             .translationY(view.height.toFloat())
             .alpha(0f)
-            .setDuration(180)
+            .setDuration(SLIDE_MS)
+            .setInterpolator(PathInterpolator(0.4f, 0f, 1f, 1f))
             .withEndAction { remove(view) }
             .start()
     }
@@ -189,5 +199,6 @@ class PopupController(
         const val TAG = "PopupController"
         const val VISIBLE_MS = 4_000L
         const val FLY_MS = 750L
+        const val SLIDE_MS = 320L
     }
 }

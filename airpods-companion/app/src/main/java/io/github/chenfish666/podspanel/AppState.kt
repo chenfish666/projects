@@ -53,6 +53,8 @@ object AppState {
         val detail: String = "",
         /** State of the direct connection to the AirPods. */
         val direct: String = "",
+        /** What happened around calls: when they started and ended, and where their sound went. */
+        val calls: String = "",
     ) {
         fun describe(): String = buildString {
             append("掃描方式：").append(level.ifEmpty { "未啟動" }).append(if (fast) "・快速" else "・省電")
@@ -64,6 +66,7 @@ object AppState {
             append("\n最近一筆：")
             append(lastFrameHex?.let { "$it（$lastFrameAgeSeconds 秒前）" } ?: "尚未收到")
             append("\n直接連線：").append(direct.ifEmpty { "未嘗試" })
+            if (calls.isNotEmpty()) append("\n通話紀錄：").append(calls)
         }
     }
 

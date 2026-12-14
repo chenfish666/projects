@@ -70,7 +70,8 @@ object Island {
      * one's right of it. When another island takes the space, a ring around the earbud icon
      * shows the lower of the two levels.
      *
-     * @param appear let the island open up once, used when it first appears
+     * @param expand open the island up for a few seconds before it settles into the capsule;
+     *   used when it appears without the popup card having just shown the same levels
      * @param onTap what a tap on the opened island starts
      * @return null when the extras could not be built
      */
@@ -78,7 +79,7 @@ object Island {
         context: Context,
         title: String,
         status: PodsStatus,
-        appear: Boolean,
+        expand: Boolean,
         onTap: PendingIntent,
     ): Notification? = try {
         fun level(percent: Int?, charging: Boolean) = when {
@@ -92,13 +93,17 @@ object Island {
             .setSmallWindowTarget("${context.packageName}.ui.MainActivity")
             .addPicture(HyperPicture(PIC_POD, context, R.drawable.ic_notification))
             .setBaseInfo(title = title, content = BatteryViews.summary(status), pictureKey = PIC_POD)
+            // Updates never open the island again; only its first appearance may.
             .setEnableFloat(false)
             .setShowNotification(false)
-            .setIslandFirstFloat(appear)
+            .setIslandFirstFloat(expand)
             .setIslandConfig(
                 timeout = STAY_SECONDS,
                 dismissible = false,
-                expandedTimeMs = if (appear) APPEAR_MS else 0,
+                // Seconds, although the library's documentation says milliseconds: HyperBridge,
+                // by the library's own author, passes its "float timeout" seconds here, and 2500
+                // kept the island open for about 40 minutes on a POCO F5.
+                expandedTimeMs = if (expand) EXPAND_SECONDS else null,
             )
 
         val lowest = status.lowestPod
@@ -169,6 +174,6 @@ object Island {
     /** How long the island may stay; a day, refreshed with every update. */
     private const val STAY_SECONDS = 86_400
 
-    /** How long the island stays opened up when it first appears. */
-    private const val APPEAR_MS = 2_500
+    /** How long the island stays opened up when it first appears, in seconds. */
+    private const val EXPAND_SECONDS = 3
 }

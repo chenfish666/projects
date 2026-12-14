@@ -35,6 +35,8 @@ import io.github.chenfish666.podspanel.Prefs
 import io.github.chenfish666.podspanel.R
 import io.github.chenfish666.podspanel.core.AapProtocol
 import io.github.chenfish666.podspanel.core.AapState
+import io.github.chenfish666.podspanel.core.CallAudio
+import io.github.chenfish666.podspanel.core.ChipText
 import io.github.chenfish666.podspanel.core.ConnectionState
 import io.github.chenfish666.podspanel.core.EarAutoPause
 import io.github.chenfish666.podspanel.core.LidState
@@ -107,6 +109,21 @@ class PodsService : Service() {
     private var destroyed = false
     private var directEverConnected = false
 
+    /**
+     * True while a call is in progress. The app then keeps off the Bluetooth radio and the audio
+     * path entirely: no scanning, no direct connection, no equalizer, so that it cannot be what
+     * disturbs the call.
+     */
+    private var inCall = false
+    private lateinit var callMonitor: CallMonitor
+    private val callLog = ArrayDeque<String>()
+
+    private var lastPopupClosedAt = 0L
+
+    /** Each appearance of the island uses a fresh notification id; see [updateIsland]. */
+    private var islandId = NOTIFICATION_ISLAND
+    private var islandSerial = 0
+
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key !in Prefs.INTERNAL_KEYS) applySettings()
     }
@@ -125,6 +142,7 @@ class PodsService : Service() {
     private val tick = object : Runnable {
         override fun run() {
             if (stopIfIdle()) return
+            checkCall()
             publish()
             maybeProbe()
             updateScan()
@@ -147,9 +165,20 @@ class PodsService : Service() {
             context = this,
             islandFollows = { islandWanted(current(SystemClock.elapsedRealtime()), ignorePopup = true) },
             // The island is held back while the card is up, so that the one hands over to the other.
-            onDismissed = { if (started && !destroyed) publish() },
+            onDismissed = {
+                lastPopupClosedAt = SystemClock.elapsedRealtime()
+                if (started && !destroyed) publish()
+            },
         )
         equalizer = EqEngine(this)
+        callMonitor = CallMonitor(
+            audio = audio,
+            executor = mainExecutor,
+            onModeChanged = ::checkCall,
+            onCallDeviceChanged = { device ->
+                if (inCall) logCall("聲音改到" + CallMonitor.label(device))
+            },
+        )
         alarm = AlarmMirror(
             context = this,
             prefs = prefs,
@@ -214,6 +243,8 @@ class PodsService : Service() {
         prefs.store.registerOnSharedPreferenceChangeListener(prefsListener)
         equalizer.startListening()
         alarm.start()
+        callMonitor.start()
+        checkCall()
         mainRecipe = baseRecipe()
         expectBroadcasts()
         applySettings()
@@ -228,8 +259,9 @@ class PodsService : Service() {
             audio.unregisterAudioDeviceCallback(deviceCallback)
             unregisterReceiver(bluetoothReceiver)
             alarm.stop()
+            callMonitor.stop()
         }
-        notifications.cancel(NOTIFICATION_ISLAND)
+        notifications.cancel(islandId)
         closeAap()
         scanner.stop()
         equalizer.release()
@@ -267,12 +299,16 @@ class PodsService : Service() {
 
         val lidJustOpened = after.status.lid == LidState.OPEN &&
             (before == null || !before.live || before.status.lid == LidState.CLOSED)
+        val lidJustClosed = after.status.lid == LidState.CLOSED && before?.status?.lid == LidState.OPEN
         when {
+            // As HyperOS does with its own headphone card: closing the case takes it away at once.
+            lidJustClosed && popup.showing -> popup.dismiss(intoIsland = false)
             prefs.popupOnConnect && now < connectPopupUntil -> {
                 connectPopupUntil = 0
                 showPopup(after.status, subtitle = headphones?.let { "已連線" })
             }
-            prefs.popupOnLidOpen && lidJustOpened && rssi >= LID_POPUP_MIN_RSSI -> showPopup(after.status)
+            prefs.popupOnLidOpen && lidJustOpened && rssi >= LID_POPUP_MIN_RSSI ->
+                showPopup(after.status, visibleMs = LID_POPUP_MS)
         }
 
         // The direct connection reports in-ear changes reliably; broadcasts are the fallback.
@@ -337,7 +373,11 @@ class PodsService : Service() {
             closeAap()
             return
         }
-        AppState.directUnavailable.value = directUnavailable()
+        AppState.directUnavailable.value = prefs.directEnabled && directUnavailable()
+        if (!prefs.directEnabled || inCall) {
+            closeAap()
+            return
+        }
         if (aapLink != null || directUnavailable()) return
         aapLink = AapLink(device, ::onAapEvent, ::onAapState).also { it.open() }
     }
@@ -442,15 +482,20 @@ class PodsService : Service() {
         }
     }
 
-    private fun showPopup(status: PodsStatus, subtitle: String? = null, force: Boolean = false) {
+    /**
+     * @param visibleMs how long the card stays: a few seconds after connecting, longer for an
+     *   opened case, which HyperOS's own card keeps up for about eight seconds
+     */
+    private fun showPopup(
+        status: PodsStatus,
+        subtitle: String? = null,
+        force: Boolean = false,
+        visibleMs: Long = CONNECT_POPUP_MS,
+    ) {
         val now = SystemClock.elapsedRealtime()
         if (!force && !popup.showing && now - lastPopupAt < POPUP_GAP_MS) return
         lastPopupAt = now
-        if (popup.show(status, displayName(status), subtitle)) {
-            // Takes the island down for as long as the card is up.
-            updateIsland(current(now))
-            return
-        }
+        if (popup.show(status, displayName(status), subtitle, visibleMs)) return
 
         // Without permission to draw over other apps, a heads-up notification is the next best thing.
         val notification = NotificationCompat.Builder(this, Channels.POPUP)
@@ -544,11 +589,50 @@ class PodsService : Service() {
     private fun applyEqualizer() {
         val wanted = prefs.eqEnabled
         val gated = wanted && prefs.eqOnlyWithHeadphones && headphones == null
-        equalizer.update(enabled = wanted && !gated, global = prefs.eqGlobal, gains = prefs.eqGains)
-        if (gated) AppState.eq.value = AppState.EqState(detail = "藍牙耳機連線後會自動套用")
+        equalizer.update(enabled = wanted && !gated && !inCall, global = prefs.eqGlobal, gains = prefs.eqGains)
+        when {
+            wanted && inCall -> AppState.eq.value = AppState.EqState(detail = "通話中暫停，通話結束後恢復")
+            gated -> AppState.eq.value = AppState.EqState(detail = "藍牙耳機連線後會自動套用")
+        }
+    }
+
+    // ---- Calls ----
+
+    /** Starts or ends the hands-off period around a call; see [inCall]. */
+    private fun checkCall() {
+        val mode = audio.mode
+        val call = CallAudio.isCall(mode)
+        if (call == inCall) return
+        inCall = call
+        if (call) {
+            logCall(
+                CallAudio.modeLabel(mode) + "開始，暫停掃描、直接連線與等化器" +
+                    (callMonitor.describeRouting()?.let { "；$it" } ?: "")
+            )
+            if (probing) endProbe(adopt = false)
+            scanner.stop()
+            closeAap()
+        } else {
+            logCall("通話結束，恢復")
+            syncAap()
+            updateScan()
+        }
+        applyEqualizer()
+        publishScanInfo()
+    }
+
+    private fun logCall(text: String) {
+        val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())
+        callLog.addLast("$time $text")
+        if (callLog.size > CALL_LOG_SIZE) callLog.removeFirst()
+        publishScanInfo()
     }
 
     private fun updateScan() {
+        if (inCall) {
+            scanner.stop()
+            return
+        }
         if (!Permissions.hasBluetooth(this)) {
             scanner.stop()
             AppState.scanProblem.value = "缺少藍牙權限"
@@ -596,7 +680,7 @@ class PodsService : Service() {
      * with the screen on, where every way can deliver.
      */
     private fun maybeProbe() {
-        if (probing || probeDone || !podsConnected()) return
+        if (probing || probeDone || inCall || !podsConnected()) return
         if (getSystemService(PowerManager::class.java)?.isInteractive != true) return
         val now = SystemClock.elapsedRealtime()
         if (now - maxOf(scanner.lastFrameAtMs, expectSinceMs) < QUIET_MS) return
@@ -656,7 +740,10 @@ class PodsService : Service() {
             lastFrameHex = scanner.lastFrameHex,
             lastFrameAgeSeconds = scanner.lastFrameAtMs.takeIf { it > 0 }?.let { (now - it) / 1000 },
             detail = scanner.detail(),
+            calls = callLog.joinToString("") { "\n  $it" },
             direct = when {
+                !prefs.directEnabled -> "已在設定中關閉"
+                inCall && headphones != null -> "通話中暫停"
                 directUnavailable() -> "這個系統版本連不上，已停止嘗試（系統更新後會再試）"
                 aapLink == null -> if (headphones == null) "耳機未連線" else if (isPods) "找不到耳機的藍牙位址" else "不是 AirPods"
                 else -> aapDetail + podsDeviceType() + aapLog.joinToString("") { "\n  $it" }
@@ -667,7 +754,7 @@ class PodsService : Service() {
     // ---- Notifications ----
 
     /** What the service's own notification says, decided before anything is built. */
-    private data class StatusContent(val title: String, val text: String)
+    private data class StatusContent(val title: String, val text: String, val chip: String? = null)
 
     private fun statusContent(tracked: PodsTracker.Tracked?): StatusContent {
         // With the levels in the island, this notification only exists because Android demands
@@ -681,12 +768,20 @@ class PodsService : Service() {
             tracked.live -> BatteryViews.summary(tracked.status)
             else -> BatteryViews.summary(tracked.status) + "（上次讀取）"
         }
-        return StatusContent(title, text)
+        // Without Xiaomi's island, Android 16 may show the levels as a chip in the status bar.
+        val chip = if (tracked != null && tracked.live && headphones != null && prefs.islandEnabled &&
+            LiveUpdate.supported()
+        ) {
+            ChipText.of(tracked.status)
+        } else {
+            null
+        }
+        return StatusContent(title, text, chip)
     }
 
     private fun statusNotification(content: StatusContent): Notification {
         postedContent = content
-        return NotificationCompat.Builder(this, Channels.SERVICE)
+        val builder = NotificationCompat.Builder(this, Channels.SERVICE)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(content.title)
             .setContentText(content.text)
@@ -694,7 +789,8 @@ class PodsService : Service() {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setContentIntent(openApp())
-            .build()
+        content.chip?.let { LiveUpdate.request(builder, it) }
+        return builder.build()
     }
 
     /**
@@ -703,8 +799,10 @@ class PodsService : Service() {
      */
     private fun islandWanted(tracked: PodsTracker.Tracked?, ignorePopup: Boolean = false): Boolean =
         tracked != null && tracked.live && headphones != null && prefs.islandEnabled &&
-            // Also held back while a popup for freshly connected headphones is still to come.
-            (ignorePopup || !popup.showing && SystemClock.elapsedRealtime() >= connectPopupUntil) &&
+            // The island's first appearance waits for the popup card, also one still to come for
+            // freshly connected headphones. An island already up stays while a later card shows.
+            (ignorePopup || islandContent != null ||
+                !popup.showing && SystemClock.elapsedRealtime() >= connectPopupUntil) &&
             Island.availability(this) == Island.Availability.AVAILABLE
 
     private fun updateNotification(tracked: PodsTracker.Tracked?) {
@@ -717,16 +815,24 @@ class PodsService : Service() {
         if (!islandWanted(tracked) || tracked == null) {
             if (islandContent != null) {
                 islandContent = null
-                notifications.cancel(NOTIFICATION_ISLAND)
+                notifications.cancel(islandId)
             }
             return
         }
         val content = displayName(tracked.status) + "|" + BatteryViews.summary(tracked.status)
         if (content == islandContent) return
-        val appear = islandContent == null
-        val notification = Island.build(this, displayName(tracked.status), tracked.status, appear, openApp()) ?: return
+        val appearing = islandContent == null
+        if (appearing) {
+            // HyperOS may refuse to show again a notification id it saw cancelled, so each new
+            // appearance gets an id of its own.
+            islandId = NOTIFICATION_ISLAND + islandSerial++ % ISLAND_IDS
+        }
+        // Straight after the popup card, which showed the same levels, the island settles into
+        // the capsule at once; otherwise it opens up for a few seconds first.
+        val expand = appearing && SystemClock.elapsedRealtime() - lastPopupClosedAt > HANDOVER_MS
+        val notification = Island.build(this, displayName(tracked.status), tracked.status, expand, openApp()) ?: return
         islandContent = content
-        notify(NOTIFICATION_ISLAND, notification)
+        notify(islandId, notification)
     }
 
     private fun notify(id: Int, notification: Notification) {
@@ -782,7 +888,12 @@ class PodsService : Service() {
         private const val TAG = "PodsService"
         private const val NOTIFICATION_STATUS = 1
         private const val NOTIFICATION_POPUP = 2
-        private const val NOTIFICATION_ISLAND = 3
+        private const val NOTIFICATION_ISLAND = 100
+        private const val ISLAND_IDS = 50
+        private const val HANDOVER_MS = 3_000L
+        private const val CONNECT_POPUP_MS = 4_000L
+        private const val LID_POPUP_MS = 8_000L
+        private const val CALL_LOG_SIZE = 8
 
         private const val ACTION_TEST_POPUP = "io.github.chenfish666.podspanel.TEST_POPUP"
         private const val ACTION_TEST_ALARM = "io.github.chenfish666.podspanel.TEST_ALARM"

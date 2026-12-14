@@ -360,6 +360,16 @@
 
                 <TextView style="@style/CardTitle" android:text="@string/advanced_title" />
 
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/directEnabled"
+                    style="@style/Switch"
+                    android:text="@string/direct_enabled" />
+
+                <TextView
+                    style="@style/Hint"
+                    android:layout_marginBottom="16dp"
+                    android:text="@string/direct_enabled_hint" />
+
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

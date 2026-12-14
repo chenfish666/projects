@@ -22,6 +22,9 @@
     <string name="popup_title">彈窗與配戴</string>
     <string name="island">在超級島顯示電量</string>
     <string name="island_settings">開啟通知設定</string>
+    <string name="status_chip">在狀態列顯示電量</string>
+    <string name="direct_enabled">直接連線到 AirPods</string>
+    <string name="direct_enabled_hint">用於降噪切換和精確到 1% 的電量，手機的藍牙系統支援時才會成功。通話或藍牙出現異常時，可以先關掉這個來排查。通話期間 App 會自動暫停掃描、直接連線與等化器。</string>
     <string name="direct_note">降噪切換在這支手機上用不了：切換要透過 AirPods 的控制通道，而這個系統版本的藍牙連不上它（試了四次都逾時）。仍然可以長按耳機柄切換。系統更新後 App 會自動再試。</string>
     <string name="direct_retry">再試一次</string>
     <string name="popup_on_connect">耳機連線時顯示彈窗</string>

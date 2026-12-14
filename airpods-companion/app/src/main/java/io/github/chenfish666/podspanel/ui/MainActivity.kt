@@ -43,6 +43,7 @@ import io.github.chenfish666.podspanel.core.PodsTracker
 import io.github.chenfish666.podspanel.databinding.ActivityMainBinding
 import io.github.chenfish666.podspanel.service.Channels
 import io.github.chenfish666.podspanel.service.Island
+import io.github.chenfish666.podspanel.service.LiveUpdate
 import io.github.chenfish666.podspanel.service.PodsService
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -160,7 +161,11 @@ class MainActivity : AppCompatActivity() {
                     "・不限制背景 ${yesNo(Permissions.ignoresBatteryOptimizations(this@MainActivity))}"
             )
             appendLine("定位服務：${if (location) "開" else "關"}")
-            appendLine("超級島：${Island.availability(this@MainActivity).label}")
+            appendLine(
+                "超級島：${Island.availability(this@MainActivity).label}" +
+                    "・狀態列即時動態：${LiveUpdate.state(this@MainActivity)}" +
+                    "・直接連線開關：${if (prefs.directEnabled) "開" else "關"}"
+            )
             appendLine("服務：${if (AppState.serviceRunning.value) "執行中" else "未執行"}・${AppState.scanProblem.value ?: "掃描無錯誤"}")
             appendLine(AppState.scan.value.describe())
             append(AppState.scan.value.detail)
@@ -236,9 +241,19 @@ class MainActivity : AppCompatActivity() {
     private fun refreshIsland() {
         Island.refresh()
         val availability = Island.availability(this)
-        val relevant = availability != Island.Availability.NOT_XIAOMI && availability != Island.Availability.NO_ISLAND
+        val hasIsland = availability != Island.Availability.NOT_XIAOMI && availability != Island.Availability.NO_ISLAND
+        // Without Xiaomi's island, Android 16's status-bar chip is what the same switch controls.
+        val chipInstead = !hasIsland && LiveUpdate.supported()
+        val relevant = hasIsland || chipInstead
         binding.island.visibility = if (relevant) View.VISIBLE else View.GONE
         binding.islandHint.visibility = if (relevant) View.VISIBLE else View.GONE
+        binding.island.setText(if (chipInstead) R.string.status_chip else R.string.island)
+        if (chipInstead) {
+            binding.islandHint.text = "耳機連線時，電量以小標籤顯示在狀態列（Android 16 的「即時動態」）。" +
+                "要不要顯示由系統決定，部分手機不支援，這時只會在通知列。目前狀態：${LiveUpdate.state(this)}"
+            binding.islandSettings.visibility = View.GONE
+            return
+        }
         binding.islandSettings.visibility =
             if (availability == Island.Availability.NOT_ALLOWED) View.VISIBLE else View.GONE
         binding.islandHint.text = when (availability) {
@@ -357,6 +372,8 @@ class MainActivity : AppCompatActivity() {
     // ---- Popup ----
 
     private fun setUpPopupCard() {
+        binding.directEnabled.isChecked = prefs.directEnabled
+        binding.directEnabled.setOnCheckedChangeListener { _, checked -> prefs.directEnabled = checked }
         binding.island.isChecked = prefs.islandEnabled
         binding.island.setOnCheckedChangeListener { _, checked -> prefs.islandEnabled = checked }
         binding.islandSettings.setOnClickListener {

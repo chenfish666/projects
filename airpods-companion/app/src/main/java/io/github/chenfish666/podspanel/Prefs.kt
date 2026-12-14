@@ -24,6 +24,11 @@ class Prefs(context: Context) {
         get() = store.getBoolean(KEY_ISLAND, true)
         set(v) = store.edit().putBoolean(KEY_ISLAND, v).apply()
 
+    /** Try the direct connection to the AirPods (noise control, exact levels). */
+    var directEnabled: Boolean
+        get() = store.getBoolean(KEY_DIRECT, true)
+        set(v) = store.edit().putBoolean(KEY_DIRECT, v).apply()
+
     var earAutoPause: Boolean
         get() = store.getBoolean(KEY_EAR_PAUSE, false)
         set(v) = store.edit().putBoolean(KEY_EAR_PAUSE, v).apply()
@@ -107,6 +112,7 @@ class Prefs(context: Context) {
         const val KEY_POPUP_CONNECT = "popup_connect"
         const val KEY_POPUP_LID = "popup_lid"
         const val KEY_EAR_PAUSE = "ear_pause"
+        const val KEY_DIRECT = "direct"
         const val KEY_ISLAND = "island"
         const val KEY_EQ_ENABLED = "eq_enabled"
         const val KEY_EQ_GAINS = "eq_gains"
