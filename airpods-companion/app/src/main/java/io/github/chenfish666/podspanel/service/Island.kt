@@ -98,7 +98,7 @@ object Island {
             .setShowNotification(false)
             .setIslandFirstFloat(expand)
             .setIslandConfig(
-                timeout = STAY_SECONDS,
+                timeout = LEASE_SECONDS,
                 dismissible = false,
                 // Seconds, although the library's documentation says milliseconds: HyperBridge,
                 // by the library's own author, passes its "float timeout" seconds here, and 2500
@@ -136,6 +136,9 @@ object Island {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
+            // A lease the service renews while the headphones are in use. If the system kills
+            // the app without notice, the island goes away by itself instead of staying forever.
+            .setTimeoutAfter(LEASE_SECONDS * 1000L)
             .setContentIntent(onTap)
             .addExtras(island.buildResourceBundle())
             .build()
@@ -171,8 +174,8 @@ object Island {
     private const val COLOR_OK = "#34C759"
     private const val COLOR_LOW = "#FF453A"
 
-    /** How long the island may stay; a day, refreshed with every update. */
-    private const val STAY_SECONDS = 86_400
+    /** How long the island stays without being posted again; the service renews it every minute. */
+    private const val LEASE_SECONDS = 180
 
     /** How long the island stays opened up when it first appears, in seconds. */
     private const val EXPAND_SECONDS = 3

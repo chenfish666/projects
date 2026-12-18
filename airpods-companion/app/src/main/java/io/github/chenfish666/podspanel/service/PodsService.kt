@@ -99,6 +99,10 @@ class PodsService : Service() {
 
     /** What the island shows, or null while it is not up. */
     private var islandContent: String? = null
+    private var islandPostedAt = 0L
+
+    /** The island opens up at most once per connection; later reappearances go straight to the capsule. */
+    private var islandOpenedThisConnection = false
     private var tooWeak = 0L
     private var otherPairs = 0L
     private lateinit var ownPair: OwnPairFilter
@@ -526,11 +530,14 @@ class PodsService : Service() {
         isPods = found != null && looksLikePods(found)
         syncAap()
 
+        if (found != null && !wasConnected) islandOpenedThisConnection = false
         if (found != null && !wasConnected && !initial) onHeadphonesConnected()
         if (found == null && wasConnected) earAutoPause.reset()
         if (!initial) {
             applyEqualizer()
             alarm.evaluate()
+            // Takes the island down as soon as the headphones are gone, not at the next tick.
+            publish()
         }
     }
 
@@ -798,7 +805,13 @@ class PodsService : Service() {
      * while the popup card is up, which hands over to the island when it closes.
      */
     private fun islandWanted(tracked: PodsTracker.Tracked?, ignorePopup: Boolean = false): Boolean =
-        tracked != null && tracked.live && headphones != null && prefs.islandEnabled &&
+        tracked != null && headphones != null && prefs.islandEnabled &&
+            // Fresh levels are needed to put the island up, but once it is up it stays through
+            // gaps in the broadcasts, which on HyperOS arrive in batches seconds apart. Before,
+            // every gap took it down and the next batch put it up again, opened.
+            (tracked.live || islandContent != null) &&
+            // Earbuds back in a closed case are not in use, even while still connected.
+            tracked.status.lid != LidState.CLOSED &&
             // The island's first appearance waits for the popup card, also one still to come for
             // freshly connected headphones. An island already up stays while a later card shows.
             (ignorePopup || islandContent != null ||
@@ -820,7 +833,9 @@ class PodsService : Service() {
             return
         }
         val content = displayName(tracked.status) + "|" + BatteryViews.summary(tracked.status)
-        if (content == islandContent) return
+        val now = SystemClock.elapsedRealtime()
+        // An unchanged island is posted again now and then to renew its lease; see Island.build.
+        if (content == islandContent && now - islandPostedAt < ISLAND_RENEW_MS) return
         val appearing = islandContent == null
         if (appearing) {
             // HyperOS may refuse to show again a notification id it saw cancelled, so each new
@@ -829,9 +844,11 @@ class PodsService : Service() {
         }
         // Straight after the popup card, which showed the same levels, the island settles into
         // the capsule at once; otherwise it opens up for a few seconds first.
-        val expand = appearing && SystemClock.elapsedRealtime() - lastPopupClosedAt > HANDOVER_MS
+        val expand = appearing && !islandOpenedThisConnection && now - lastPopupClosedAt > HANDOVER_MS
         val notification = Island.build(this, displayName(tracked.status), tracked.status, expand, openApp()) ?: return
+        if (appearing) islandOpenedThisConnection = true
         islandContent = content
+        islandPostedAt = now
         notify(islandId, notification)
     }
 
@@ -891,6 +908,7 @@ class PodsService : Service() {
         private const val NOTIFICATION_ISLAND = 100
         private const val ISLAND_IDS = 50
         private const val HANDOVER_MS = 3_000L
+        private const val ISLAND_RENEW_MS = 60_000L
         private const val CONNECT_POPUP_MS = 4_000L
         private const val LID_POPUP_MS = 8_000L
         private const val CALL_LOG_SIZE = 8
