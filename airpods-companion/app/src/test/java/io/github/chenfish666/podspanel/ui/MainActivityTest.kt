@@ -123,4 +123,20 @@ class MainActivityTest {
         assertEquals("右耳 · 配戴中", right.findViewById<TextView>(R.id.cellLabel).text.toString())
         assertEquals("左 90%⚡ · 右 20%", BatteryViews.summary(status))
     }
+
+    @Test
+    fun `popup shows other headphones as one level`() {
+        val context = android.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext(), R.style.Theme_PodsPanel,
+        )
+        val view = LayoutInflater.from(context).inflate(R.layout.popup_pods, null)
+        val headset = io.github.chenfish666.podspanel.core.PodModel.headsetStatus(90)
+        BatteryViews.bind(view.findViewById(R.id.popupCells), headset)
+        val left = view.findViewById<View>(R.id.cellLeft)
+        assertEquals("90%", left.findViewById<TextView>(R.id.cellPercent).text.toString())
+        assertEquals("耳機", left.findViewById<TextView>(R.id.cellLabel).text.toString())
+        assertEquals(View.GONE, view.findViewById<View>(R.id.cellRight).visibility)
+        assertEquals(View.GONE, view.findViewById<View>(R.id.cellCase).visibility)
+        assertEquals("電量 90%", BatteryViews.summary(headset))
+    }
 }

@@ -188,6 +188,13 @@
 
                 <TextView style="@style/Hint" android:text="@string/ear_pause_hint" />
 
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/lowBattery"
+                    style="@style/Switch"
+                    android:text="@string/low_battery" />
+
+                <TextView style="@style/Hint" android:text="@string/low_battery_hint" />
+
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/popupTest"
                     style="@style/Widget.Material3.Button.TonalButton"

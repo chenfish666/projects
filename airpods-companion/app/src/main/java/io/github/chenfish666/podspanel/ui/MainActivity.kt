@@ -184,7 +184,7 @@ class MainActivity : AppCompatActivity() {
         if (tracked == null) {
             binding.statusTitle.text = headphones ?: getString(R.string.status_empty_title)
             binding.statusSubtitle.text = if (headphones != null) {
-                "已連線，等待電量資訊…"
+                "已連線，等待耳機回報電量…"
             } else {
                 getString(R.string.status_empty_hint)
             }
@@ -194,9 +194,10 @@ class MainActivity : AppCompatActivity() {
         val status = tracked.status
         // The direct connection does not say which model it is; the paired name does well enough.
         binding.statusTitle.text =
-            if (status.model == PodModel.UNKNOWN) headphones ?: status.model.label else status.model.label
+            if (status.model.namedByDevice) headphones ?: status.model.label else status.model.label
         binding.statusSubtitle.text = listOfNotNull(
             headphones?.let { "已連線到這支手機" },
+            "電量由耳機回報給系統".takeIf { status.model == PodModel.HEADSET },
             status.connection.label.takeIf {
                 status.connection !in setOf(ConnectionState.UNKNOWN, ConnectionState.IDLE, ConnectionState.DISCONNECTED)
             },
@@ -257,7 +258,7 @@ class MainActivity : AppCompatActivity() {
         binding.islandSettings.visibility =
             if (availability == Island.Availability.NOT_ALLOWED) View.VISIBLE else View.GONE
         binding.islandHint.text = when (availability) {
-            Island.Availability.AVAILABLE -> "耳機連線時先出現彈窗，彈窗收起後電量留在螢幕上方的超級島；左右兩側分別是左耳和右耳。"
+            Island.Availability.AVAILABLE -> "耳機連線時先出現彈窗，彈窗收起後電量留在螢幕上方的超級島；左右兩側分別是左耳和右耳，頭戴式耳機只有一個電量。"
             Island.Availability.NOT_ALLOWED ->
                 "系統尚未允許這個 App 使用超級島。請到這個 App 的通知設定裡開啟「焦點通知」（或「在狀態列顯示」）。" +
                     "如果設定裡沒有這個選項，代表這個系統版本只開放給小米核准的 App，電量會維持顯示在通知列。"
@@ -385,6 +386,8 @@ class MainActivity : AppCompatActivity() {
         binding.popupConnect.isChecked = prefs.popupOnConnect
         binding.popupLid.isChecked = prefs.popupOnLidOpen
         binding.earPause.isChecked = prefs.earAutoPause
+        binding.lowBattery.isChecked = prefs.lowBatteryAlert
+        binding.lowBattery.setOnCheckedChangeListener { _, checked -> prefs.lowBatteryAlert = checked }
         binding.popupConnect.setOnCheckedChangeListener { _, checked -> prefs.popupOnConnect = checked }
         binding.popupLid.setOnCheckedChangeListener { _, checked -> prefs.popupOnLidOpen = checked }
         binding.earPause.setOnCheckedChangeListener { _, checked -> prefs.earAutoPause = checked }
@@ -549,7 +552,8 @@ class MainActivity : AppCompatActivity() {
             AlarmMode.MIRROR -> "鬧鐘響的時候，耳機同時播放鈴聲；手機喇叭照常響。在時鐘 App 關掉或延後鬧鐘，耳機也會跟著停。"
             AlarmMode.HEADPHONES_ONLY ->
                 "耳機播放鈴聲，同時把手機喇叭的鬧鐘音量降到系統允許的最低（多數手機無法完全靜音），鬧鐘結束後恢復。" +
-                    "只有偵測到耳機戴在耳朵上才會降低喇叭音量，避免耳機在盒子裡時聽不到鬧鐘。"
+                    "只有偵測到耳機戴在耳朵上才會降低喇叭音量，避免耳機在盒子裡時聽不到鬧鐘。" +
+                    "頭戴式耳機（例如 ATH-SR30BT）沒有配戴偵測，所以這個模式下喇叭照常響，跟「耳機也響」一樣。"
         }
     }
 

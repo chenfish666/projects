@@ -19,6 +19,9 @@ object Channels {
     /** Battery popup as a heads-up notification, for when drawing over other apps is not allowed. */
     const val POPUP = "popup"
 
+    /** "Headphones running low", for headphones without a case to show it. */
+    const val LOW_BATTERY = "low_battery"
+
     fun ensure(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
@@ -31,6 +34,11 @@ object Channels {
             NotificationChannel(ISLAND, "超級島", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "在超級島顯示耳機電量。"
                 setShowBadge(false)
+            }
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(LOW_BATTERY, "耳機電量低", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "頭戴式耳機（例如 ATH-SR30BT）電量剩 20% 和 10% 時各提醒一次。"
             }
         )
         manager.createNotificationChannel(

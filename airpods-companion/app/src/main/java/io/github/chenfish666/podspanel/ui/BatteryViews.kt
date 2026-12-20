@@ -7,6 +7,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import io.github.chenfish666.podspanel.R
+import io.github.chenfish666.podspanel.core.PodModel
 import io.github.chenfish666.podspanel.core.PodsStatus
 
 /** Fills the row of battery cells shared by the popup and the main screen. */
@@ -27,7 +28,8 @@ object BatteryViews {
             right.visibility = View.VISIBLE
             case.visibility = View.VISIBLE
         } else {
-            cell(left, R.drawable.ic_pod_left, R.string.cell_headset, status.left, status.leftCharging, status.leftInEar)
+            val icon = if (status.model == PodModel.HEADSET) R.drawable.ic_headphones else R.drawable.ic_pod_left
+            cell(left, icon, R.string.cell_headset, status.left, status.leftCharging, status.leftInEar)
             right.visibility = View.GONE
             case.visibility = View.GONE
         }
