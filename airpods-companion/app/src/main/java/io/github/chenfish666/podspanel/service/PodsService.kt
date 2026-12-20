@@ -40,6 +40,7 @@ import io.github.chenfish666.podspanel.core.ChipText
 import io.github.chenfish666.podspanel.core.ConnectionState
 import io.github.chenfish666.podspanel.core.EarAutoPause
 import io.github.chenfish666.podspanel.core.LidState
+import io.github.chenfish666.podspanel.core.LowBatteryAlert
 import io.github.chenfish666.podspanel.core.OwnPairFilter
 import io.github.chenfish666.podspanel.core.PodModel
 import io.github.chenfish666.podspanel.core.PodsStatus
@@ -52,6 +53,10 @@ import io.github.chenfish666.podspanel.ui.PopupController
  * The always-on part of the app. It listens for AirPods broadcasts, keeps the status
  * notification current, shows the popup, and hosts the equalizer and the alarm mirror, all of
  * which have to keep working while the app's screen is closed.
+ *
+ * Headphones that are not AirPods, such as the Audio-Technica ATH-SR30BT, get the same popup,
+ * island and notification with the one level they report over the hands-free link; see
+ * [HeadsetBatteryReader]. While they are connected there is nothing to scan for.
  */
 class PodsService : Service() {
 
@@ -89,6 +94,31 @@ class PodsService : Service() {
     private var aapDetail = ""
     private val aapLog = ArrayDeque<String>()
     private var isPods = false
+
+    // Headphones that are not AirPods: one level, reported over the hands-free link.
+    private lateinit var headsetReader: HeadsetBatteryReader
+    private lateinit var lowBattery: LowBatteryAlert
+
+    /** Identifies the connected headphones that are not AirPods, or null while there are none. */
+    private var headsetKey: String? = null
+    private var headsetAddress: String? = null
+    private var headsetLevel: Int? = null
+    private var headsetSource: HeadsetBatteryReader.Source? = null
+    private var headsetLevelAt = 0L
+    private var headsetQueriedAt = 0L
+
+    /**
+     * The last report heard from any headphones. The hands-free link, which carries the level,
+     * can come up seconds before the headphones show up as an audio output.
+     */
+    private var lastReport: HeadsetReport? = null
+
+    private data class HeadsetReport(
+        val address: String?,
+        val level: Int,
+        val source: HeadsetBatteryReader.Source,
+        val atMs: Long,
+    )
 
     /** Levels from the previous run, shown until fresh ones arrive. */
     private var restored: PodsTracker.Tracked? = null
@@ -147,6 +177,7 @@ class PodsService : Service() {
         override fun run() {
             if (stopIfIdle()) return
             checkCall()
+            refreshHeadsetLevel()
             publish()
             maybeProbe()
             updateScan()
@@ -175,6 +206,7 @@ class PodsService : Service() {
             },
         )
         equalizer = EqEngine(this)
+        headsetReader = HeadsetBatteryReader(this, ::onHeadsetReport)
         callMonitor = CallMonitor(
             audio = audio,
             executor = mainExecutor,
@@ -187,7 +219,8 @@ class PodsService : Service() {
             context = this,
             prefs = prefs,
             headphones = { headphones },
-            inEar = { AppState.pods.value?.takeIf { it.live }?.status?.anyInEar },
+            // Headphones that are not AirPods cannot tell whether they are worn.
+            inEar = { if (headsetConnected()) null else AppState.pods.value?.takeIf { it.live }?.status?.anyInEar },
             onPlayingChanged = { playing ->
                 mediaForeground = playing
                 enterForeground()
@@ -206,7 +239,11 @@ class PodsService : Service() {
             begin()
         }
         when (intent?.action) {
-            ACTION_TEST_POPUP -> showPopup(AppState.pods.value?.status ?: DEMO_STATUS, force = true)
+            ACTION_TEST_POPUP -> showPopup(
+                AppState.pods.value?.status
+                    ?: if (headsetConnected()) PodModel.headsetStatus(DEMO_HEADSET_LEVEL) else DEMO_STATUS,
+                force = true,
+            )
             ACTION_TEST_ALARM -> alarm.test()
             ACTION_FAST_SCAN -> {
                 fastScanUntil = SystemClock.elapsedRealtime() + FAST_SCAN_MS
@@ -215,6 +252,7 @@ class PodsService : Service() {
                 // Opening the app is a good moment for another go at the direct connection.
                 if (aapLink?.gaveUp == true) closeAap()
                 syncAap()
+                refreshHeadsetLevel(force = true)
             }
             ACTION_RETRY_DIRECT -> {
                 prefs.directFailedOnBuild = null
@@ -237,6 +275,9 @@ class PodsService : Service() {
             ?.takeIf { it.modelCode == prefs.ownModelCode }
             ?.let { PodsTracker.Tracked(it, rssi = 0, seenAtMs = 0, live = false) }
         ownPair = OwnPairFilter(prefs.ownModelCode)
+        lowBattery = LowBatteryAlert(prefs.lowBatteryWarnedAt.takeIf { it >= 0 })
+        // Listening before looking at the headphones, so that no report falls in between.
+        headsetReader.start()
         // Started because headphones are connecting: treat them as newly connected, popup included.
         refreshHeadphones(initial = !connectionStart)
         audio.registerAudioDeviceCallback(deviceCallback, handler)
@@ -264,6 +305,7 @@ class PodsService : Service() {
             unregisterReceiver(bluetoothReceiver)
             alarm.stop()
             callMonitor.stop()
+            headsetReader.stop()
         }
         notifications.cancel(islandId)
         closeAap()
@@ -337,6 +379,11 @@ class PodsService : Service() {
      * the status broadcasts, otherwise the levels remembered from the previous run.
      */
     private fun current(now: Long): PodsTracker.Tracked? {
+        // Other headphones in use: nearby AirPods, or the levels they had last time, are not news.
+        if (headsetConnected()) {
+            val level = headsetLevel ?: return null
+            return PodsTracker.Tracked(PodModel.headsetStatus(level), rssi = 0, seenAtMs = headsetLevelAt, live = true)
+        }
         val broadcast = tracker.snapshot(now)
         if (aapConnected) {
             val direct = aapState.toStatus(
@@ -351,7 +398,8 @@ class PodsService : Service() {
     private fun publish(tracked: PodsTracker.Tracked? = current(SystemClock.elapsedRealtime())) {
         AppState.pods.value = tracked
         updateNotification(tracked)
-        if (tracked != null && tracked.live) {
+        // Only the AirPods' levels are remembered; other headphones report theirs at every connect.
+        if (tracked != null && tracked.live && tracked.status.model != PodModel.HEADSET) {
             val levels = tracked.status.encodeLevels()
             if (levels != savedLevels) {
                 savedLevels = levels
@@ -363,7 +411,107 @@ class PodsService : Service() {
 
     /** What to call the pair: its model when known, otherwise the name it is paired under. */
     private fun displayName(status: PodsStatus): String =
-        if (status.model == PodModel.UNKNOWN) AppState.headphones.value ?: status.model.label else status.model.label
+        if (status.model.namedByDevice) AppState.headphones.value ?: status.model.label else status.model.label
+
+    // ---- Other headphones ----
+
+    /** True while the connected headphones are not AirPods, e.g. the ATH-SR30BT. */
+    private fun headsetConnected(): Boolean = headphones != null && !isPods
+
+    /** Follows a change of connected headphones: what was known about the previous ones no longer applies. */
+    private fun followHeadset(found: AudioDeviceInfo?) {
+        val device = found?.takeIf { !isPods }?.let(::bluetoothDeviceOf)
+        val key = if (found == null || isPods) null else device?.address ?: found.productName?.toString().orEmpty()
+        if (key == headsetKey) return
+        headsetKey = key
+        headsetAddress = device?.address
+        headsetLevel = null
+        headsetSource = null
+        headsetQueriedAt = 0
+        if (key == null) return
+        val now = SystemClock.elapsedRealtime()
+        lastReport?.takeIf { now - it.atMs < REPORT_KEEP_MS && (it.address == null || it.address == headsetAddress) }
+            ?.let {
+                headsetLevel = it.level
+                headsetSource = it.source
+                headsetLevelAt = it.atMs
+            }
+        // Quietly: the caller decides on the popup next, and the island waits for it.
+        headsetQueriedAt = now
+        device?.let(headsetReader::query)?.let {
+            if (it != headsetLevel || headsetSource == null) headsetSource = HeadsetBatteryReader.Source.QUERY
+            headsetLevel = it
+            headsetLevelAt = now
+        }
+        headsetLevel?.let(::checkLowBattery)
+    }
+
+    /**
+     * Asks the system for the level: at once while none is known, otherwise now and then, in
+     * case the reports themselves do not reach the app on this phone.
+     */
+    private fun refreshHeadsetLevel(force: Boolean = false) {
+        if (!headsetConnected()) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && headsetLevel != null && now - headsetQueriedAt < HEADSET_QUERY_MS) return
+        headsetQueriedAt = now
+        val device = headphones?.let(::bluetoothDeviceOf) ?: return
+        headsetReader.query(device)?.let { setHeadsetLevel(it, HeadsetBatteryReader.Source.QUERY, now) }
+    }
+
+    private fun onHeadsetReport(address: String?, level: Int, source: HeadsetBatteryReader.Source) {
+        val now = SystemClock.elapsedRealtime()
+        lastReport = HeadsetReport(address, level, source, now)
+        if (!headsetConnected()) return
+        // A report from other headphones connected at the same time, such as a second pair.
+        if (address != null && headsetAddress != null && address != headsetAddress) return
+        setHeadsetLevel(level, source, now)
+    }
+
+    private fun setHeadsetLevel(level: Int, source: HeadsetBatteryReader.Source, now: Long) {
+        val changed = level != headsetLevel
+        // A query that confirms the level does not hide where it first came from.
+        if (changed || source != HeadsetBatteryReader.Source.QUERY || headsetSource == null) headsetSource = source
+        headsetLevel = level
+        headsetLevelAt = now
+        val tracked = current(now)
+        publish(tracked)
+        if (tracked != null) {
+            popup.update(tracked.status)
+            if (prefs.popupOnConnect && now < connectPopupUntil) {
+                connectPopupUntil = 0
+                showPopup(tracked.status, subtitle = "已連線")
+            }
+        }
+        if (changed) checkLowBattery(level)
+        publishScanInfo()
+    }
+
+    private fun checkLowBattery(level: Int) {
+        val due = lowBattery.onLevel(level)
+        val warnedAt = lowBattery.warnedAt ?: -1
+        if (warnedAt != prefs.lowBatteryWarnedAt) prefs.lowBatteryWarnedAt = warnedAt
+        if (due == null || !prefs.lowBatteryAlert) return
+        val name = AppState.headphones.value ?: PodModel.HEADSET.label
+        val notification = NotificationCompat.Builder(this, Channels.LOW_BATTERY)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("$name 電量剩 $level%")
+            .setContentText("記得找時間充電。")
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(openApp())
+            .build()
+        notify(NOTIFICATION_LOW_BATTERY, notification)
+    }
+
+    private fun headsetDiagnostics(now: Long): String {
+        if (!headsetConnected()) return ""
+        val level = headsetLevel?.let {
+            "$it%（${headsetSource?.label}，${(now - headsetLevelAt) / 1000} 秒前）"
+        } ?: "尚未收到"
+        val counts = headsetReader.received.entries.joinToString("・") { "${it.key.label} ${it.value}" }
+        return "$level\n  向系統查詢：${headsetReader.lastQuery}\n  收到次數：$counts"
+    }
 
     // ---- Direct connection ----
 
@@ -529,6 +677,7 @@ class PodsService : Service() {
         AppState.headphones.value = found?.productName?.toString()?.ifBlank { "藍牙耳機" }
         isPods = found != null && looksLikePods(found)
         syncAap()
+        followHeadset(found)
 
         if (found != null && !wasConnected) islandOpenedThisConnection = false
         if (found != null && !wasConnected && !initial) onHeadphonesConnected()
@@ -645,6 +794,14 @@ class PodsService : Service() {
             AppState.scanProblem.value = "缺少藍牙權限"
             return
         }
+        // Other headphones in use: their level does not come from broadcasts, and AirPods
+        // found nearby would only get in the way.
+        if (headsetConnected()) {
+            if (probing) endProbe(adopt = false)
+            scanner.stop()
+            AppState.scanProblem.value = null
+            return
+        }
         val fast = uiVisible || SystemClock.elapsedRealtime() < fastScanUntil
         val wanted = LinkedHashMap<PodsScanner.Recipe, Boolean>()
         wanted[mainRecipe] = fast || probing
@@ -748,6 +905,7 @@ class PodsService : Service() {
             lastFrameAgeSeconds = scanner.lastFrameAtMs.takeIf { it > 0 }?.let { (now - it) / 1000 },
             detail = scanner.detail(),
             calls = callLog.joinToString("") { "\n  $it" },
+            headset = headsetDiagnostics(now),
             direct = when {
                 !prefs.directEnabled -> "已在設定中關閉"
                 inCall && headphones != null -> "通話中暫停"
@@ -769,8 +927,11 @@ class PodsService : Service() {
         if (islandWanted(tracked, ignorePopup = true)) {
             return StatusContent("PodsPanel 背景執行中", "長按這則通知可以把它關掉，超級島不受影響")
         }
-        val title = tracked?.status?.let(::displayName) ?: getString(R.string.app_name)
+        val title = tracked?.status?.let(::displayName)
+            ?: AppState.headphones.value?.takeIf { headsetConnected() }
+            ?: getString(R.string.app_name)
         val text = when {
+            tracked == null && headsetConnected() -> "已連線，等待耳機回報電量"
             tracked == null -> AppState.scanProblem.value ?: "尚未偵測到 AirPods"
             tracked.live -> BatteryViews.summary(tracked.status)
             else -> BatteryViews.summary(tracked.status) + "（上次讀取）"
@@ -905,6 +1066,7 @@ class PodsService : Service() {
         private const val TAG = "PodsService"
         private const val NOTIFICATION_STATUS = 1
         private const val NOTIFICATION_POPUP = 2
+        private const val NOTIFICATION_LOW_BATTERY = 3
         private const val NOTIFICATION_ISLAND = 100
         private const val ISLAND_IDS = 50
         private const val HANDOVER_MS = 3_000L
@@ -912,6 +1074,15 @@ class PodsService : Service() {
         private const val CONNECT_POPUP_MS = 4_000L
         private const val LID_POPUP_MS = 8_000L
         private const val CALL_LOG_SIZE = 8
+
+        /** How often the level of other headphones is asked for while reports keep it current. */
+        private const val HEADSET_QUERY_MS = 60_000L
+
+        /** How long a report heard before its headphones showed up as an audio output still counts. */
+        private const val REPORT_KEEP_MS = 120_000L
+
+        /** Shown by "preview popup" for other headphones whose level is not known yet. */
+        private const val DEMO_HEADSET_LEVEL = 80
 
         private const val ACTION_TEST_POPUP = "io.github.chenfish666.podspanel.TEST_POPUP"
         private const val ACTION_TEST_ALARM = "io.github.chenfish666.podspanel.TEST_ALARM"

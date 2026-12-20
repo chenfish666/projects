@@ -29,6 +29,16 @@ class Prefs(context: Context) {
         get() = store.getBoolean(KEY_DIRECT, true)
         set(v) = store.edit().putBoolean(KEY_DIRECT, v).apply()
 
+    /** Remind when headphones like the ATH-SR30BT run low (see LowBatteryAlert). */
+    var lowBatteryAlert: Boolean
+        get() = store.getBoolean(KEY_LOW_BATTERY, true)
+        set(v) = store.edit().putBoolean(KEY_LOW_BATTERY, v).apply()
+
+    /** The lowest low-battery threshold already warned about since the last charge, or -1. */
+    var lowBatteryWarnedAt: Int
+        get() = store.getInt(KEY_LOW_WARNED, -1)
+        set(v) = store.edit().putInt(KEY_LOW_WARNED, v).apply()
+
     var earAutoPause: Boolean
         get() = store.getBoolean(KEY_EAR_PAUSE, false)
         set(v) = store.edit().putBoolean(KEY_EAR_PAUSE, v).apply()
@@ -128,10 +138,13 @@ class Prefs(context: Context) {
         const val KEY_LAST_MODEL = "own_model"
         const val KEY_LAST_STATUS = "last_status"
         const val KEY_DIRECT_FAILED_BUILD = "direct_failed_build"
+        const val KEY_LOW_BATTERY = "low_battery"
+        const val KEY_LOW_WARNED = "low_warned"
 
         /** Keys the service writes itself; a change to them is not a change of settings. */
         val INTERNAL_KEYS = setOf(
             KEY_SAVED_ALARM_VOLUME, KEY_SAVED_MUSIC_VOLUME, KEY_SCAN_RECIPE, KEY_LAST_MODEL, KEY_LAST_STATUS, KEY_DIRECT_FAILED_BUILD,
+            KEY_LOW_WARNED,
         )
     }
 }

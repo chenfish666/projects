@@ -28,9 +28,28 @@ enum class PodModel(val code: Int, val label: String, val dual: Boolean = true) 
     BEATS_SOLO_BUDS(0x2620, "Beats Solo Buds"),
 
     /** A model this app has no entry for. Treated as a pair of earbuds, which is the common case. */
-    UNKNOWN(-1, "Apple 耳機");
+    UNKNOWN(-1, "Apple 耳機"),
+
+    /**
+     * Bluetooth headphones that are not Apple's, such as the Audio-Technica ATH-SR30BT: one
+     * level, reported over the hands-free link (see [HeadsetBattery]). Never sent in a
+     * broadcast, whose model codes are two positive bytes, so [fromCode] cannot mistake one
+     * for it.
+     */
+    HEADSET(-2, "藍牙耳機", dual = false);
+
+    /** Named after the device it is paired as, which says more than the model's label. */
+    val namedByDevice: Boolean get() = this == UNKNOWN || this == HEADSET
 
     companion object {
         fun fromCode(code: Int): PodModel = entries.firstOrNull { it.code == code } ?: UNKNOWN
+
+        /** The status of headphones of the [HEADSET] kind at [level] percent. */
+        fun headsetStatus(level: Int?): PodsStatus = PodsStatus(
+            modelCode = HEADSET.code, left = level, right = null, case = null,
+            leftCharging = false, rightCharging = false, caseCharging = false,
+            leftInEar = false, rightInEar = false,
+            lid = LidState.NOT_IN_CASE, connection = ConnectionState.UNKNOWN, colorCode = 0,
+        )
     }
 }

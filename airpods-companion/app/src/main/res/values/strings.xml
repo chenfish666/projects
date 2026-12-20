@@ -28,9 +28,11 @@
     <string name="direct_note">降噪切換在這支手機上用不了：切換要透過 AirPods 的控制通道，而這個系統版本的藍牙連不上它（試了四次都逾時）。仍然可以長按耳機柄切換。系統更新後 App 會自動再試。</string>
     <string name="direct_retry">再試一次</string>
     <string name="popup_on_connect">耳機連線時顯示彈窗</string>
-    <string name="popup_on_lid">打開充電盒蓋時顯示彈窗</string>
+    <string name="popup_on_lid">打開充電盒蓋時顯示彈窗（AirPods）</string>
     <string name="ear_pause">取下耳機自動暫停</string>
-    <string name="ear_pause_hint">取下任一耳會暫停播放，兩分鐘內戴回去會繼續。</string>
+    <string name="ear_pause_hint">取下任一耳會暫停播放，兩分鐘內戴回去會繼續。只有 AirPods 有配戴偵測；頭戴式耳機（例如 ATH-SR30BT）沒有這個感應器。</string>
+    <string name="low_battery">頭戴式耳機電量低時提醒</string>
+    <string name="low_battery_hint">非 AirPods 的藍牙耳機（例如 ATH-SR30BT）電量剩 20% 和 10% 時各提醒一次，充電後重新計算。</string>
     <string name="popup_test">預覽彈窗</string>
     <string name="popup_close">關閉</string>
 
@@ -52,5 +54,5 @@
     <string name="advanced_title">進階</string>
     <string name="diagnostics_title">診斷資訊</string>
     <string name="diagnostics_copy">複製診斷資訊</string>
-    <string name="about">App 會先嘗試直接連線到 AirPods（精確電量、降噪切換）；手機的藍牙系統連不上時，改用 AirPods 的藍牙廣播，這時電量以 10% 為單位，也沒有降噪切換。背景服務只在藍牙耳機連線時執行。</string>
+    <string name="about">App 會先嘗試直接連線到 AirPods（精確電量、降噪切換）；手機的藍牙系統連不上時，改用 AirPods 的藍牙廣播，這時電量以 10% 為單位，也沒有降噪切換。背景服務只在藍牙耳機連線時執行。其他藍牙耳機（例如 ATH-SR30BT）使用耳機回報給系統的電量，同樣有彈窗、超級島、等化器和耳機鬧鐘。</string>
 </resources>
