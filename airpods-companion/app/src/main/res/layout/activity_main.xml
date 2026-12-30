@@ -102,6 +102,15 @@
                         android:text="@string/mode_adaptive" />
                 </com.google.android.material.button.MaterialButtonToggleGroup>
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/chooseModel"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/choose_model"
+                    android:visibility="gone" />
+
                 <TextView
                     android:id="@+id/directNote"
                     style="@style/Hint"
@@ -376,6 +385,18 @@
                     style="@style/Hint"
                     android:layout_marginBottom="16dp"
                     android:text="@string/direct_enabled_hint" />
+
+                <TextView
+                    style="@style/Hint"
+                    android:text="@string/pair_keys_hint" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/pairKeys"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="16dp"
+                    android:text="@string/pair_keys" />
 
                 <TextView
                     android:layout_width="match_parent"

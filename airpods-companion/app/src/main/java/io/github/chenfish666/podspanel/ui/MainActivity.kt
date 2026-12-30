@@ -14,9 +14,12 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.format.DateFormat
+import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,6 +32,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.chip.Chip
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
 import io.github.chenfish666.podspanel.AppState
 import io.github.chenfish666.podspanel.Permissions
@@ -38,6 +42,8 @@ import io.github.chenfish666.podspanel.core.AapProtocol
 import io.github.chenfish666.podspanel.core.AlarmMode
 import io.github.chenfish666.podspanel.core.ConnectionState
 import io.github.chenfish666.podspanel.core.EqMath
+import io.github.chenfish666.podspanel.core.OwnPairFilter
+import io.github.chenfish666.podspanel.core.PairKeys
 import io.github.chenfish666.podspanel.core.PodModel
 import io.github.chenfish666.podspanel.core.PodsTracker
 import io.github.chenfish666.podspanel.databinding.ActivityMainBinding
@@ -98,6 +104,7 @@ class MainActivity : AppCompatActivity() {
 
         setUpPopupCard()
         setUpListeningMode()
+        setUpOwnPair()
         setUpEqualizerCard()
         setUpAlarmCard()
         binding.diagnosticsCopy.setOnClickListener {
@@ -109,8 +116,10 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    combine(AppState.pods, AppState.headphones, AppState.scanProblem, ::Triple)
-                        .collect { (pods, headphones, problem) -> showStatus(pods, headphones, problem) }
+                    combine(AppState.pods, AppState.headphones, AppState.scanProblem, AppState.identifying) {
+                            pods, headphones, problem, identifying ->
+                        { showStatus(pods, headphones, problem, identifying) }
+                    }.collect { show -> show() }
                 }
                 launch { AppState.eq.collect(::showEqState) }
                 launch { AppState.listeningMode.collect(::showListeningMode) }
@@ -176,17 +185,21 @@ class MainActivity : AppCompatActivity() {
 
     // ---- Status ----
 
-    private fun showStatus(tracked: PodsTracker.Tracked?, headphones: String?, problem: String?) {
+    private fun showStatus(
+        tracked: PodsTracker.Tracked?, headphones: String?, problem: String?, identifying: Boolean,
+    ) {
+        val pods = identifying || tracked != null && tracked.status.model != PodModel.HEADSET
+        binding.chooseModel.visibility = if (pods) View.VISIBLE else View.GONE
         binding.statusProblem.apply {
             text = problem
             visibility = if (problem == null) View.GONE else View.VISIBLE
         }
         if (tracked == null) {
             binding.statusTitle.text = headphones ?: getString(R.string.status_empty_title)
-            binding.statusSubtitle.text = if (headphones != null) {
-                "已連線，等待耳機回報電量…"
-            } else {
-                getString(R.string.status_empty_hint)
+            binding.statusSubtitle.text = when {
+                identifying -> "正在辨識附近哪一副是你的，大約需要 15 秒。旁邊有別人的耳機時可能認不出來，請直接選擇型號。"
+                headphones != null -> "已連線，等待耳機回報電量…"
+                else -> getString(R.string.status_empty_hint)
             }
             binding.statusCells.visibility = View.GONE
             return
@@ -206,6 +219,66 @@ class MainActivity : AppCompatActivity() {
         binding.statusCells.visibility = View.VISIBLE
         binding.statusCells.alpha = if (tracked.live) 1f else 0.6f
         BatteryViews.bind(binding.statusCells, status)
+    }
+
+    // ---- Own pair ----
+
+    private fun setUpOwnPair() {
+        binding.chooseModel.setOnClickListener { chooseModel() }
+        binding.pairKeys.setOnClickListener { enterKeys() }
+    }
+
+    /** What is known about a pair is stored under its address, which takes one connection to learn. */
+    private fun pairKnown(): Boolean {
+        if (prefs.ownPairAddress != null) return true
+        toast("請先讓 AirPods 連上這支手機一次")
+        return false
+    }
+
+    private fun chooseModel() {
+        if (!pairKnown()) return
+        val models = PodModel.entries.filterNot { it.namedByDevice }
+        val labels = arrayOf("自動辨識") + models.map { it.label }
+        val checked = models.indexOfFirst { it.code == prefs.ownModelCode } + 1
+        MaterialAlertDialogBuilder(this)
+            .setTitle("我的耳機是哪一款？")
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                prefs.ownModelCode = if (which == 0) OwnPairFilter.UNKNOWN_MODEL else models[which - 1].code
+                dialog.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun enterKeys() {
+        if (!pairKnown()) return
+        val field = EditText(this).apply {
+            hint = "IRK: …\nENC: …"
+            minLines = 3
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val margin = (24 * resources.displayMetrics.density).toInt()
+        val frame = FrameLayout(this).apply {
+            setPadding(margin, 0, margin, 0)
+            addView(field)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("專屬金鑰")
+            .setMessage(if (prefs.ownPairKeys == null) "貼上電腦取得的金鑰，兩行一起貼即可。" else "已設定。貼上新的可以取代。")
+            .setView(frame)
+            .setPositiveButton("儲存") { _, _ ->
+                val keys = PairKeys.parse(field.text.toString())
+                if (keys == null) {
+                    toast("找不到識別金鑰（IRK），沒有變更")
+                } else {
+                    prefs.ownPairKeys = keys.encode()
+                    toast(if (keys.hasEncryption) "已儲存，電量會精確到 1%" else "已儲存識別金鑰")
+                }
+            }
+            .setNeutralButton("清除") { _, _ -> prefs.ownPairKeys = null }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     // ---- Noise control ----

@@ -40,12 +40,20 @@ class PodsTracker(
      * @param minRssi weakest signal that may start following a pair. Callers lower it while
      *   AirPods are connected to this phone: the pair is then known to be around, and a phone in
      *   a pocket hears earbuds through the body far more faintly than one held next to a case.
+     * @param identified the sender is certain to be the user's pair, so its signal does not matter
      */
-    fun offer(status: PodsStatus, rssi: Int, nowMs: Long, minRssi: Int = this.minRssi): Boolean {
+    fun offer(
+        status: PodsStatus,
+        rssi: Int,
+        nowMs: Long,
+        minRssi: Int = this.minRssi,
+        identified: Boolean = false,
+    ): Boolean {
         val followed = current
         val stale = followed == null || nowMs - seenAtMs > staleAfterMs
 
         val accept = when {
+            identified -> true
             stale -> rssi >= minRssi
             status.modelCode != followed!!.modelCode || status.colorCode != followed.colorCode ->
                 // Someone else's pair has to be clearly closer to take over.

@@ -108,7 +108,7 @@ object ProximityParser {
     }
 
     /** Walks the type/length/value records and returns the body of the status record. */
-    private fun findStatusRecord(data: ByteArray): ByteArray? {
+    fun findStatusRecord(data: ByteArray): ByteArray? {
         var pos = 0
         while (pos + 2 <= data.size) {
             val type = data[pos].toInt() and 0xFF

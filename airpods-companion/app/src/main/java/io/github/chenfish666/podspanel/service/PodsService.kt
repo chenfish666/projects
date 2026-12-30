@@ -42,6 +42,7 @@ import io.github.chenfish666.podspanel.core.EarAutoPause
 import io.github.chenfish666.podspanel.core.LidState
 import io.github.chenfish666.podspanel.core.LowBatteryAlert
 import io.github.chenfish666.podspanel.core.OwnPairFilter
+import io.github.chenfish666.podspanel.core.PairKeys
 import io.github.chenfish666.podspanel.core.PodModel
 import io.github.chenfish666.podspanel.core.PodsStatus
 import io.github.chenfish666.podspanel.core.PodsTracker
@@ -136,6 +137,12 @@ class PodsService : Service() {
     private var tooWeak = 0L
     private var otherPairs = 0L
     private lateinit var ownPair: OwnPairFilter
+
+    /** The own pair's keys, if the user entered them, and the text they were read from. */
+    private var pairKeys: PairKeys? = null
+    private var pairKeysText: String? = null
+    private var identifiedByKey = 0L
+    private var identifiedBySystem = 0L
 
     /** Since when the service has had nothing to do, or 0 while it is needed. */
     private var idleSinceMs = 0L
@@ -274,7 +281,7 @@ class PodsService : Service() {
             // Levels of a pair that is not known to be the user's own are not worth remembering.
             ?.takeIf { it.modelCode == prefs.ownModelCode }
             ?.let { PodsTracker.Tracked(it, rssi = 0, seenAtMs = 0, live = false) }
-        ownPair = OwnPairFilter(prefs.ownModelCode)
+        loadOwnPair()
         lowBattery = LowBatteryAlert(prefs.lowBatteryWarnedAt.takeIf { it >= 0 })
         // Listening before looking at the headphones, so that no report falls in between.
         headsetReader.start()
@@ -321,24 +328,53 @@ class PodsService : Service() {
 
     // ---- AirPods status ----
 
-    private fun onStatus(status: PodsStatus, rssi: Int) {
+    /** Takes up what is stored about the own pair, dropping whatever was followed before. */
+    private fun loadOwnPair() {
+        ownPair = OwnPairFilter(prefs.ownModelCode)
+        pairKeysText = prefs.ownPairKeys
+        pairKeys = PairKeys.parse(pairKeysText)
+        tracker.reset()
+        earAutoPause.reset()
+    }
+
+    /** Switches to what is known about the AirPods at [address] when they are not the last ones used. */
+    private fun followOwnPair(address: String) {
+        if (address == prefs.ownPairAddress) return
+        prefs.ownPairAddress = address
+        restored = null
+        loadOwnPair()
+    }
+
+    private fun onStatus(heard: PodsScanner.Heard) {
         val now = SystemClock.elapsedRealtime()
-        if (!ownPair.accept(status.modelCode, rssi, podsConnected(), now)) {
-            otherPairs++
-            return
+        val rssi = heard.rssi
+        val byKey = pairKeys?.matches(heard.sender) == true
+        val identity = when {
+            byKey || heard.fromPaired -> OwnPairFilter.Identity.OWN
+            pairKeys != null -> OwnPairFilter.Identity.STRANGER
+            else -> OwnPairFilter.Identity.UNKNOWN
         }
+        if (byKey) identifiedByKey++
+        if (heard.fromPaired) identifiedBySystem++
+        val status = if (byKey) pairKeys!!.refine(heard.status, heard.record) else heard.status
+
+        val accepted = ownPair.accept(status.modelCode, rssi, podsConnected(), identity, now)
         if (ownPair.model != prefs.ownModelCode) {
-            // A different pair than before: what was followed so far no longer applies.
+            // Learnt or corrected just now: what was followed so far no longer applies.
             prefs.ownModelCode = ownPair.model
             tracker.reset()
         }
+        if (!accepted) {
+            otherPairs++
+            return
+        }
         val before = tracker.snapshot(now)
         val minRssi = if (podsConnected()) CONNECTED_MIN_RSSI else NEARBY_MIN_RSSI
-        if (!tracker.offer(status, rssi, now, minRssi)) {
+        if (!tracker.offer(status, rssi, now, minRssi, identified = identity == OwnPairFilter.Identity.OWN)) {
             if (rssi < minRssi) tooWeak++
             return
         }
-        accepted++
+        this.accepted++
         val after = current(now) ?: return
         publish(after)
         popup.update(after.status)
@@ -397,6 +433,7 @@ class PodsService : Service() {
 
     private fun publish(tracked: PodsTracker.Tracked? = current(SystemClock.elapsedRealtime())) {
         AppState.pods.value = tracked
+        AppState.identifying.value = isPods && !aapConnected && pairKeys == null && ownPair.learning
         updateNotification(tracked)
         // Only the AirPods' levels are remembered; other headphones report theirs at every connect.
         if (tracked != null && tracked.live && tracked.status.model != PodModel.HEADSET) {
@@ -518,6 +555,7 @@ class PodsService : Service() {
     /** Opens the direct connection when AirPods are connected, and closes it when they are not. */
     private fun syncAap() {
         val device = if (isPods) headphones?.let(::bluetoothDeviceOf) else null
+        device?.address?.let(::followOwnPair)
         scanner.targetAddress = device?.address
         if (!probing) mainRecipe = baseRecipe()
         if (device == null) {
@@ -735,6 +773,11 @@ class PodsService : Service() {
     // ---- Settings ----
 
     private fun applySettings() {
+        // Set by hand on the screen; the service's own findings are already in place here.
+        if (prefs.ownModelCode != ownPair.model || prefs.ownPairKeys != pairKeysText) {
+            restored = null
+            loadOwnPair()
+        }
         publish()
         updateScan()
         applyEqualizer()
@@ -889,6 +932,23 @@ class PodsService : Service() {
         }
     }
 
+    /** No key and no address in here: the report is meant to be passed on. */
+    private fun ownPairDiagnostics(): String = buildString {
+        append(if (ownPair.learning) "尚未認出型號" else PodModel.fromCode(ownPair.model).label + "（%04X）".format(ownPair.model))
+        append("・專屬金鑰 ").append(
+            when {
+                pairKeys == null -> "未設定"
+                pairKeys?.hasEncryption == true -> "已設定（含電量）"
+                else -> "已設定"
+            }
+        )
+        append("・確認身分 金鑰 ").append(identifiedByKey).append("／系統 ").append(identifiedBySystem)
+        val shown = AppState.pods.value ?: return@buildString
+        append("\n目前顯示：").append(BatteryViews.summary(shown.status))
+        append("・配戴 ").append(if (shown.status.leftInEar) "左✓" else "左✗").append(if (shown.status.rightInEar) "右✓" else "右✗")
+        if (!shown.live) append("（上次讀取）")
+    }
+
     private fun publishScanInfo() {
         val now = SystemClock.elapsedRealtime()
         AppState.scan.value = AppState.ScanInfo(
@@ -906,6 +966,7 @@ class PodsService : Service() {
             detail = scanner.detail(),
             calls = callLog.joinToString("") { "\n  $it" },
             headset = headsetDiagnostics(now),
+            own = ownPairDiagnostics(),
             direct = when {
                 !prefs.directEnabled -> "已在設定中關閉"
                 inCall && headphones != null -> "通話中暫停"
@@ -932,6 +993,7 @@ class PodsService : Service() {
             ?: getString(R.string.app_name)
         val text = when {
             tracked == null && headsetConnected() -> "已連線，等待耳機回報電量"
+            tracked == null && AppState.identifying.value -> "正在辨識哪一副是你的耳機"
             tracked == null -> AppState.scanProblem.value ?: "尚未偵測到 AirPods"
             tracked.live -> BatteryViews.summary(tracked.status)
             else -> BatteryViews.summary(tracked.status) + "（上次讀取）"

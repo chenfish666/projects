@@ -3,6 +3,7 @@ package io.github.chenfish666.podspanel.service
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -33,7 +34,7 @@ import java.util.TreeMap
 @SuppressLint("MissingPermission")
 class PodsScanner(
     private val context: Context,
-    private val onStatus: (status: PodsStatus, rssi: Int) -> Unit,
+    private val onStatus: (Heard) -> Unit,
     private val onProblem: (String?) -> Unit,
 ) {
 
@@ -60,6 +61,21 @@ class PodsScanner(
          */
         OPEN("不過濾（僅螢幕亮著時有資料）"),
     }
+
+    /**
+     * One status broadcast.
+     *
+     * @param record the whole status record, encrypted part included
+     * @param sender the Bluetooth address it came from, which AirPods change regularly
+     * @param fromPaired the system recognised the sender as a device paired with this phone
+     */
+    class Heard(
+        val status: PodsStatus,
+        val record: ByteArray,
+        val rssi: Int,
+        val sender: String?,
+        val fromPaired: Boolean,
+    )
 
     /** What one recipe has delivered since the service started. */
     class Tally {
@@ -257,7 +273,19 @@ class PodsScanner(
         lastFrameHex = data.take(11).joinToString(" ") { "%02X".format(it) }
         lastFrameAtMs = now
         onProblem(null)
-        onStatus(status, result.rssi)
+        val record = ProximityParser.findStatusRecord(data) ?: return
+        onStatus(Heard(status, record, result.rssi, result.device?.address, isPaired(result.device)))
+    }
+
+    /**
+     * A phone that also holds the low-energy pairing of the AirPods can see through their
+     * changing address by itself, and then reports the device as the paired one.
+     */
+    private fun isPaired(device: BluetoothDevice?): Boolean = try {
+        device != null &&
+            (device.address.equals(targetAddress, ignoreCase = true) || device.bondState == BluetoothDevice.BOND_BONDED)
+    } catch (e: SecurityException) {
+        false
     }
 
     private fun containsPairingRecord(data: ByteArray): Boolean {

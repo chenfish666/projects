@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import io.github.chenfish666.podspanel.core.AlarmMode
 import io.github.chenfish666.podspanel.core.EqMath
+import io.github.chenfish666.podspanel.core.OwnPairFilter
 
 /** All user settings. Backed by SharedPreferences so the service and the screen share them. */
 class Prefs(context: Context) {
@@ -100,10 +101,20 @@ class Prefs(context: Context) {
         get() = store.getString(KEY_SCAN_RECIPE, null)
         set(v) = store.edit().putString(KEY_SCAN_RECIPE, v).apply()
 
-    /** Model code of the user's own AirPods as learnt by [io.github.chenfish666.podspanel.core.OwnPairFilter], or -1. */
+    /** Bluetooth address of the AirPods last connected; what is known about a pair is kept under it. */
+    var ownPairAddress: String?
+        get() = store.getString(KEY_OWN_ADDRESS, null)
+        set(v) = store.edit().putString(KEY_OWN_ADDRESS, v).apply()
+
+    /** Model code of that pair, chosen by the user or learnt by [OwnPairFilter]. */
     var ownModelCode: Int
-        get() = store.getInt(KEY_LAST_MODEL, -1)
-        set(v) = store.edit().putInt(KEY_LAST_MODEL, v).apply()
+        get() = store.getInt("$KEY_PAIR_MODEL/$ownPairAddress", OwnPairFilter.UNKNOWN_MODEL)
+        set(v) = store.edit().putInt("$KEY_PAIR_MODEL/$ownPairAddress", v).apply()
+
+    /** The keys of that pair as text, see [io.github.chenfish666.podspanel.core.PairKeys], or null. */
+    var ownPairKeys: String?
+        get() = store.getString("$KEY_PAIR_KEYS/$ownPairAddress", null)
+        set(v) = store.edit().putString("$KEY_PAIR_KEYS/$ownPairAddress", v).apply()
 
     /**
      * System build on which the direct connection to the AirPods could not be opened. While the
@@ -135,7 +146,12 @@ class Prefs(context: Context) {
         const val KEY_SAVED_ALARM_VOLUME = "saved_alarm_volume"
         const val KEY_SAVED_MUSIC_VOLUME = "saved_music_volume"
         const val KEY_SCAN_RECIPE = "scan_recipe"
-        const val KEY_LAST_MODEL = "own_model"
+        const val KEY_OWN_ADDRESS = "own_address"
+
+        // Followed by the address. Version 1.5 and earlier kept a single model under "own_model",
+        // which could be a stranger's; it is deliberately not carried over.
+        private const val KEY_PAIR_MODEL = "pair_model"
+        private const val KEY_PAIR_KEYS = "pair_keys"
         const val KEY_LAST_STATUS = "last_status"
         const val KEY_DIRECT_FAILED_BUILD = "direct_failed_build"
         const val KEY_LOW_BATTERY = "low_battery"
@@ -143,7 +159,7 @@ class Prefs(context: Context) {
 
         /** Keys the service writes itself; a change to them is not a change of settings. */
         val INTERNAL_KEYS = setOf(
-            KEY_SAVED_ALARM_VOLUME, KEY_SAVED_MUSIC_VOLUME, KEY_SCAN_RECIPE, KEY_LAST_MODEL, KEY_LAST_STATUS, KEY_DIRECT_FAILED_BUILD,
+            KEY_SAVED_ALARM_VOLUME, KEY_SAVED_MUSIC_VOLUME, KEY_SCAN_RECIPE, KEY_OWN_ADDRESS, KEY_LAST_STATUS, KEY_DIRECT_FAILED_BUILD,
             KEY_LOW_WARNED,
         )
     }

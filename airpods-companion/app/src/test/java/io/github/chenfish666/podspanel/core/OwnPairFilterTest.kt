@@ -1,5 +1,7 @@
 package io.github.chenfish666.podspanel.core
 
+import io.github.chenfish666.podspanel.core.OwnPairFilter.Companion.UNKNOWN_MODEL
+import io.github.chenfish666.podspanel.core.OwnPairFilter.Identity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -8,71 +10,84 @@ import org.junit.Test
 class OwnPairFilterTest {
 
     private val mine = 0x3020
-    private val strangers = 0x2720
+    private val strangers = 0x2420
+
+    private fun OwnPairFilter.hear(
+        model: Int, rssi: Int, at: Long, connected: Boolean = true, identity: Identity = Identity.UNKNOWN,
+    ) = accept(model, rssi, connected, identity, at)
 
     @Test
-    fun `nothing is shown before any AirPods have connected`() {
-        val filter = OwnPairFilter()
-        assertFalse(filter.accept(strangers, rssi = -40, connected = false, nowMs = 0))
-        assertEquals(-1, filter.model)
-    }
-
-    @Test
-    fun `the pair being worn is learnt from a strong broadcast while connected`() {
-        val filter = OwnPairFilter()
-        assertTrue(filter.accept(mine, rssi = -37, connected = true, nowMs = 0))
+    fun `a stranger next to the user is not adopted during a gap in the broadcasts`() {
+        val filter = OwnPairFilter(model = mine)
+        assertTrue(filter.hear(mine, -45, at = 0))
+        assertFalse(filter.hear(strangers, -56, at = 15_000))
+        assertFalse(filter.hear(strangers, -35, at = 600_000))
         assertEquals(mine, filter.model)
     }
 
     @Test
-    fun `a faint broadcast while connected is not learnt from`() {
+    fun `the own pair is learnt in the crowd of the report that showed a stranger's`() {
+        // Strongest signal per model, as reported from the POCO F5.
+        val crowd = mapOf(
+            0x1420 to -59, 0x1920 to -73, 0x2720 to -70, 0x2420 to -56, 0x3620 to -56, 0x0E20 to -80,
+            0x1F20 to -57, mine to -31, 0x1B20 to -77, 0x1320 to -81, 0x0F20 to -83, 0x0A20 to -96,
+        )
         val filter = OwnPairFilter()
-        assertFalse(filter.accept(strangers, rssi = -85, connected = true, nowMs = 0))
-        assertEquals(-1, filter.model)
+        for (second in 0..20) {
+            for ((model, rssi) in crowd) {
+                val accepted = filter.hear(model, rssi, at = second * 1_000L)
+                if (accepted) assertEquals(mine, model)
+            }
+        }
+        assertEquals(mine, filter.model)
     }
 
     @Test
-    fun `another model is dropped once the own pair is known`() {
-        val filter = OwnPairFilter(model = mine)
-        assertFalse(filter.accept(strangers, rssi = -63, connected = true, nowMs = 0))
-        assertFalse(filter.accept(strangers, rssi = -63, connected = false, nowMs = 0))
+    fun `whoever is heard first is not taken for the closest`() {
+        val filter = OwnPairFilter()
+        for (i in 0..5) assertFalse(filter.hear(strangers, -56, at = i * 1_000L))
+        for (i in 6..20) filter.hear(mine, -35, at = i * 1_000L)
+        assertEquals(mine, filter.model)
+    }
+
+    @Test
+    fun `nothing is learnt when two pairs are about equally close`() {
+        val filter = OwnPairFilter()
+        for (i in 0..60) {
+            assertFalse(filter.hear(mine, -50, at = i * 1_000L))
+            assertFalse(filter.hear(strangers, -52, at = i * 1_000L))
+        }
+        assertEquals(UNKNOWN_MODEL, filter.model)
+    }
+
+    @Test
+    fun `nothing is learnt without connected AirPods, or from afar`() {
+        val filter = OwnPairFilter()
+        for (i in 0..60) assertFalse(filter.hear(strangers, -40, at = i * 1_000L, connected = false))
+        for (i in 0..60) assertFalse(filter.hear(strangers, -75, at = i * 1_000L))
+        assertEquals(UNKNOWN_MODEL, filter.model)
     }
 
     @Test
     fun `while disconnected the own model only counts right next to the phone`() {
         val filter = OwnPairFilter(model = mine)
-        // Someone else's pair of the same model across the room.
-        assertFalse(filter.accept(mine, rssi = -75, connected = false, nowMs = 0))
-        // The user's case opened next to the phone.
-        assertTrue(filter.accept(mine, rssi = -45, connected = false, nowMs = 0))
+        assertFalse(filter.hear(mine, -75, at = 0, connected = false))
+        assertTrue(filter.hear(mine, -45, at = 0, connected = false))
+        assertTrue(filter.hear(mine, -80, at = 0, connected = true))
     }
 
     @Test
-    fun `while connected the own model counts at any strength`() {
-        val filter = OwnPairFilter(model = mine)
-        assertTrue(filter.accept(mine, rssi = -80, connected = true, nowMs = 0))
-    }
-
-    @Test
-    fun `a strong stranger does not replace a pair that is still being heard`() {
-        val filter = OwnPairFilter(model = mine)
-        assertTrue(filter.accept(mine, rssi = -50, connected = true, nowMs = 0))
-        assertFalse(filter.accept(strangers, rssi = -40, connected = true, nowMs = 5_000))
+    fun `an identified pair counts whatever was assumed before`() {
+        val filter = OwnPairFilter(model = strangers)
+        assertTrue(filter.hear(mine, -80, at = 0, identity = Identity.OWN))
         assertEquals(mine, filter.model)
+        // Someone else's of the same model, unidentified, while the own one is being identified.
+        assertFalse(filter.hear(mine, -40, at = 1_000))
     }
 
     @Test
-    fun `new AirPods are learnt after the old ones have gone quiet`() {
+    fun `a stranger ruled out by the key never counts`() {
         val filter = OwnPairFilter(model = mine)
-        assertTrue(filter.accept(mine, rssi = -50, connected = true, nowMs = 0))
-        assertTrue(filter.accept(strangers, rssi = -40, connected = true, nowMs = 60_000))
-        assertEquals(strangers, filter.model)
-    }
-
-    @Test
-    fun `nothing is relearnt while no AirPods are connected`() {
-        val filter = OwnPairFilter(model = mine)
-        assertFalse(filter.accept(strangers, rssi = -30, connected = false, nowMs = 60_000))
-        assertEquals(mine, filter.model)
+        assertFalse(filter.hear(mine, -30, at = 0, identity = Identity.STRANGER))
     }
 }

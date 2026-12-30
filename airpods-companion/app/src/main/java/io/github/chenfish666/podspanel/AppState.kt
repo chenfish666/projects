@@ -33,6 +33,9 @@ object AppState {
      */
     val directUnavailable = MutableStateFlow(false)
 
+    /** True while AirPods are connected but it is not known yet which of the pairs in range they are. */
+    val identifying = MutableStateFlow(false)
+
     /** What the scanner has seen so far; shown in the app so a problem can be told apart. */
     data class ScanInfo(
         val level: String = "",
@@ -57,6 +60,8 @@ object AppState {
         val calls: String = "",
         /** Where the level of headphones that are not AirPods comes from; empty when none are connected. */
         val headset: String = "",
+        /** What is known about the user's own pair, and what is currently shown for it. */
+        val own: String = "",
     ) {
         fun describe(): String = buildString {
             append("掃描方式：").append(level.ifEmpty { "未啟動" }).append(if (fast) "・快速" else "・省電")
@@ -67,6 +72,7 @@ object AppState {
             append("・最強訊號 ").append(strongestRssi?.let { "$it dBm" } ?: "—")
             append("\n最近一筆：")
             append(lastFrameHex?.let { "$it（$lastFrameAgeSeconds 秒前）" } ?: "尚未收到")
+            append("\n我的耳機：").append(own)
             append("\n直接連線：").append(direct.ifEmpty { "未嘗試" })
             if (headset.isNotEmpty()) append("\n其他耳機電量：").append(headset)
             if (calls.isNotEmpty()) append("\n通話紀錄：").append(calls)
