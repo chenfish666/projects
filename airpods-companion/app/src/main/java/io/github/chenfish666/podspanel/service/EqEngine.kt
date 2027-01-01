@@ -28,6 +28,7 @@ import io.github.chenfish666.podspanel.core.gainAt
 class EqEngine(private val context: Context) {
 
     private interface Band {
+        val name: String
         fun setGains(gains: FloatArray)
         fun release()
     }
@@ -123,17 +124,21 @@ class EqEngine(private val context: Context) {
         val config = DynamicsProcessing.Config.Builder(
             DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
             CHANNELS,
-            true, EqMath.BAND_COUNT, // pre-EQ: the ten bands
-            false, 0,                // no multiband compressor
-            false, 0,                // no post-EQ
-            false,                   // no limiter; the preamp keeps peaks below full scale
-        ).build()
+            true, EqMath.FINE_CENTERS.size, // pre-EQ: the curve
+            false, 0, // no multiband compressor
+            false, 0, // no post-EQ
+            // No limiter: it goes by average level, so it would pump on loud songs without
+            // catching their peaks. The preamp leaves room instead.
+            false,
+        ).setPreferredFrameDuration(EqMath.FRAME_MS).build()
         val effect = DynamicsProcessing(PRIORITY, session, config)
         object : Band {
+            override val name = "DynamicsProcessing"
+
             override fun setGains(gains: FloatArray) {
-                val eq = DynamicsProcessing.Eq(true, true, EqMath.BAND_COUNT)
-                for (i in 0 until EqMath.BAND_COUNT) {
-                    eq.setBand(i, DynamicsProcessing.EqBand(true, EqMath.CUTOFFS[i], gains[i]))
+                val eq = DynamicsProcessing.Eq(true, true, EqMath.FINE_CENTERS.size)
+                EqMath.FINE_CENTERS.forEachIndexed { i, hz ->
+                    eq.setBand(i, DynamicsProcessing.EqBand(true, EqMath.FINE_CUTOFFS[i], EqMath.gainAt(hz, gains)))
                 }
                 effect.setPreEqAllChannelsTo(eq)
                 effect.setInputGainAllChannelsTo(EqMath.preampDb(gains))
@@ -152,6 +157,8 @@ class EqEngine(private val context: Context) {
         val effect = Equalizer(PRIORITY, session)
         val range = effect.bandLevelRange
         object : Band {
+            override val name = "Equalizer（${effect.numberOfBands} 段）"
+
             override fun setGains(gains: FloatArray) {
                 // No preamp here, so shift the whole curve down instead to keep headroom.
                 val offset = EqMath.preampDb(gains)
@@ -178,11 +185,13 @@ class EqEngine(private val context: Context) {
         AppState.eq.value = when {
             !enabled -> AppState.EqState()
             failure != null && effects.isEmpty() -> AppState.EqState(detail = failure, failed = true)
-            global -> AppState.EqState(active = effects.isNotEmpty(), detail = "已套用到所有聲音")
+            global -> AppState.EqState(active = effects.isNotEmpty(), detail = "已套用到所有聲音", effect = effectName())
             effects.isEmpty() -> AppState.EqState(detail = "等待播放器…請重新開啟音樂 App 後播放")
-            else -> AppState.EqState(active = true, detail = "已套用到 ${effects.size} 個播放器")
+            else -> AppState.EqState(active = true, detail = "已套用到 ${effects.size} 個播放器", effect = effectName())
         }
     }
+
+    private fun effectName() = effects.values.firstOrNull()?.name.orEmpty()
 
     private companion object {
         const val TAG = "EqEngine"

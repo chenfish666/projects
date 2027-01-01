@@ -104,20 +104,35 @@ class EarAutoPauseTest {
 class EqMathTest {
 
     @Test
-    fun `band edges rise and end at the top of hearing`() {
-        val cutoffs = EqMath.CUTOFFS
-        assertEquals(EqMath.BAND_COUNT, cutoffs.size)
-        for (i in 1 until cutoffs.size) assertTrue(cutoffs[i] > cutoffs[i - 1])
-        for (i in 0 until cutoffs.size - 1) {
-            assertTrue(cutoffs[i] > EqMath.CENTERS[i] && cutoffs[i] < EqMath.CENTERS[i + 1])
+    fun `fine bands rise and cover the whole spectrum`() {
+        val centers = EqMath.FINE_CENTERS
+        val cutoffs = EqMath.FINE_CUTOFFS
+        assertEquals(centers.size, cutoffs.size)
+        assertTrue(cutoffs[0] > 0)
+        for (i in 1 until cutoffs.size) {
+            assertTrue(cutoffs[i] > cutoffs[i - 1])
+            assertTrue(centers[i] > centers[i - 1])
         }
-        assertEquals(20_000f, cutoffs.last(), 0f)
+        assertEquals(24_000f, cutoffs.last(), 0f)
     }
 
     @Test
-    fun `preamp offsets the largest boost and ignores cuts`() {
-        assertEquals(-7f, EqMath.preampDb(EqMath.presetById("bass")!!.gains), 0f)
-        assertEquals(0f, EqMath.preampDb(floatArrayOf(-3f, -1f, 0f)), 0f)
+    fun `every preset sounds as loud as the flat one`() {
+        val flat = EqMath.preampDb(FloatArray(10))
+        assertEquals(-1.5f, flat, 0.01f)
+        for (preset in EqMath.PRESETS) {
+            val change = EqMath.loudnessDb(preset.gains) + EqMath.preampDb(preset.gains)
+            assertEquals(preset.id, flat, change, 0.5f)
+        }
+    }
+
+    @Test
+    fun `preamp never amplifies and leaves more room for steep boosts`() {
+        assertEquals(0f, EqMath.preampDb(FloatArray(10) { -12f }), 0f)
+        assertEquals(-13.5f, EqMath.preampDb(FloatArray(10) { 12f }), 0.01f)
+        val single = FloatArray(10).also { it[8] = 12f }
+        assertTrue(EqMath.preampDb(single) < -(EqMath.loudnessDb(single) + 4f))
+        assertTrue(EqMath.preampDb(single) > -12f)
     }
 
     @Test

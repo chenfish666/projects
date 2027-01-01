@@ -281,6 +281,8 @@
                     app:selectionRequired="false"
                     app:singleSelection="true" />
 
+                <TextView style="@style/Hint" android:text="@string/eq_loudness_hint" />
+
                 <LinearLayout
                     android:id="@+id/eqBands"
                     android:layout_width="match_parent"

@@ -178,6 +178,9 @@ class MainActivity : AppCompatActivity() {
             )
             appendLine("服務：${if (AppState.serviceRunning.value) "執行中" else "未執行"}・${AppState.scanProblem.value ?: "掃描無錯誤"}")
             appendLine(AppState.scan.value.describe())
+            AppState.eq.value.let { eq ->
+                appendLine("等化器：" + if (prefs.eqEnabled) "${prefs.eqPreset ?: "自訂"}・${eq.detail}・${eq.effect}" else "關閉")
+            }
             append(AppState.scan.value.detail)
         }
     }

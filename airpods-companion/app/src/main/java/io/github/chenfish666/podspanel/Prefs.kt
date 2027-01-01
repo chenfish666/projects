@@ -49,7 +49,8 @@ class Prefs(context: Context) {
         set(v) = store.edit().putBoolean(KEY_EQ_ENABLED, v).apply()
 
     var eqGains: FloatArray
-        get() = EqMath.decode(store.getString(KEY_EQ_GAINS, null))
+        // A preset is looked up rather than remembered, so that an update can improve it.
+        get() = EqMath.presetById(eqPreset)?.gains?.copyOf() ?: EqMath.decode(store.getString(KEY_EQ_GAINS, null))
         set(v) = store.edit().putString(KEY_EQ_GAINS, EqMath.encode(v)).apply()
 
     /** Id of the selected preset, or null once the sliders were moved by hand. */

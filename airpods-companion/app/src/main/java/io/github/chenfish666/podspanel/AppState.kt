@@ -93,5 +93,7 @@ object AppState {
         /** Shown under the switch: which effect is in use, or why none could be created. */
         val detail: String = "",
         val failed: Boolean = false,
+        /** Which of the platform's effects does the work, only for the copied report. */
+        val effect: String = "",
     )
 }
