@@ -121,6 +121,7 @@ class MainActivity : AppCompatActivity() {
                         { showStatus(pods, headphones, problem, identifying) }
                     }.collect { show -> show() }
                 }
+                launch { AppState.ownership.collect(::showOwnership) }
                 launch { AppState.eq.collect(::showEqState) }
                 launch { AppState.listeningMode.collect(::showListeningMode) }
                 launch {
@@ -188,8 +189,8 @@ class MainActivity : AppCompatActivity() {
     private fun showStatus(
         tracked: PodsTracker.Tracked?, headphones: String?, problem: String?, identifying: Boolean,
     ) {
-        val pods = identifying || tracked != null && tracked.status.model != PodModel.HEADSET
-        binding.chooseModel.visibility = if (pods) View.VISIBLE else View.GONE
+        // Once the pair has told its model itself, there is nothing left to choose.
+        binding.chooseModel.visibility = if (identifying) View.VISIBLE else View.GONE
         binding.statusProblem.apply {
             text = problem
             visibility = if (problem == null) View.GONE else View.VISIBLE
@@ -225,7 +226,32 @@ class MainActivity : AppCompatActivity() {
 
     private fun setUpOwnPair() {
         binding.chooseModel.setOnClickListener { chooseModel() }
+        binding.ownYes.setOnClickListener {
+            prefs.ownPairLocked = true
+            showOwnership(AppState.Ownership.LOCKED)
+        }
+        binding.ownNo.setOnClickListener {
+            PodsService.notMine(this)
+            if (prefs.ownModelCertain) toast("已略過這副，繼續尋找你的耳機") else chooseModel()
+        }
+        binding.ownLocked.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("已鎖定你的耳機")
+                .setMessage("App 只跟著這一副，就算旁邊有訊號更強的同款耳機也不會換過去。顯示的不是你的耳機時再解除。")
+                .setPositiveButton("保持鎖定", null)
+                .setNegativeButton("解除鎖定") { _, _ ->
+                    prefs.ownPairLocked = false
+                    showOwnership(AppState.Ownership.UNCONFIRMED)
+                }
+                .show()
+        }
         binding.pairKeys.setOnClickListener { enterKeys() }
+    }
+
+    private fun showOwnership(ownership: AppState.Ownership) {
+        fun shown(value: Boolean) = if (value) View.VISIBLE else View.GONE
+        binding.ownAsk.visibility = shown(ownership == AppState.Ownership.UNCONFIRMED)
+        binding.ownLocked.visibility = shown(ownership == AppState.Ownership.LOCKED)
     }
 
     /** What is known about a pair is stored under its address, which takes one connection to learn. */

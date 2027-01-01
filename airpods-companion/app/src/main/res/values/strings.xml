@@ -23,7 +23,11 @@
     <string name="island">在超級島顯示電量</string>
     <string name="island_settings">開啟通知設定</string>
     <string name="status_chip">在狀態列顯示電量</string>
-    <string name="choose_model">不是我的耳機？選擇型號</string>
+    <string name="own_ask">這是你的耳機嗎？</string>
+    <string name="own_yes">是，鎖定</string>
+    <string name="own_no">不是</string>
+    <string name="own_locked">🔒 已鎖定你的耳機</string>
+    <string name="choose_model">選擇我的耳機型號</string>
     <string name="pair_keys">輸入專屬金鑰</string>
     <string name="pair_keys_hint">每副 AirPods 都有自己的金鑰，用電腦取得一次後貼到這裡，App 就只會認你這一副（連同型號的別人也不會混進來），電量也會精確到 1%。取得方式見專案的 README。</string>
     <string name="direct_enabled">直接連線到 AirPods</string>

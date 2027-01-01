@@ -46,6 +46,7 @@ import io.github.chenfish666.podspanel.core.PairKeys
 import io.github.chenfish666.podspanel.core.PodModel
 import io.github.chenfish666.podspanel.core.PodsStatus
 import io.github.chenfish666.podspanel.core.PodsTracker
+import io.github.chenfish666.podspanel.core.SenderLock
 import io.github.chenfish666.podspanel.ui.BatteryViews
 import io.github.chenfish666.podspanel.ui.MainActivity
 import io.github.chenfish666.podspanel.ui.PopupController
@@ -137,6 +138,10 @@ class PodsService : Service() {
     private var tooWeak = 0L
     private var otherPairs = 0L
     private lateinit var ownPair: OwnPairFilter
+    private var senderLock = SenderLock()
+    private lateinit var modelReader: PairedModelReader
+    private var modelQueries = 0
+    private var modelQueriedAt = 0L
 
     /** The own pair's keys, if the user entered them, and the text they were read from. */
     private var pairKeys: PairKeys? = null
@@ -185,6 +190,7 @@ class PodsService : Service() {
             if (stopIfIdle()) return
             checkCall()
             refreshHeadsetLevel()
+            askPairedModel()
             publish()
             maybeProbe()
             updateScan()
@@ -214,6 +220,7 @@ class PodsService : Service() {
         )
         equalizer = EqEngine(this)
         headsetReader = HeadsetBatteryReader(this, ::onHeadsetReport)
+        modelReader = PairedModelReader(this, ::onPairedModel)
         callMonitor = CallMonitor(
             audio = audio,
             executor = mainExecutor,
@@ -261,6 +268,12 @@ class PodsService : Service() {
                 syncAap()
                 refreshHeadsetLevel(force = true)
             }
+            ACTION_NOT_MINE -> {
+                senderLock.reject()
+                tracker.reset()
+                restored = null
+                publish()
+            }
             ACTION_RETRY_DIRECT -> {
                 prefs.directFailedOnBuild = null
                 directEverConnected = false
@@ -285,6 +298,7 @@ class PodsService : Service() {
         lowBattery = LowBatteryAlert(prefs.lowBatteryWarnedAt.takeIf { it >= 0 })
         // Listening before looking at the headphones, so that no report falls in between.
         headsetReader.start()
+        modelReader.start()
         // Started because headphones are connecting: treat them as newly connected, popup included.
         refreshHeadphones(initial = !connectionStart)
         audio.registerAudioDeviceCallback(deviceCallback, handler)
@@ -313,6 +327,7 @@ class PodsService : Service() {
             alarm.stop()
             callMonitor.stop()
             headsetReader.stop()
+            modelReader.stop()
         }
         notifications.cancel(islandId)
         closeAap()
@@ -333,6 +348,8 @@ class PodsService : Service() {
         ownPair = OwnPairFilter(prefs.ownModelCode)
         pairKeysText = prefs.ownPairKeys
         pairKeys = PairKeys.parse(pairKeysText)
+        senderLock = SenderLock()
+        modelQueries = 0
         tracker.reset()
         earAutoPause.reset()
     }
@@ -343,6 +360,30 @@ class PodsService : Service() {
         prefs.ownPairAddress = address
         restored = null
         loadOwnPair()
+    }
+
+    /** Asks the connected AirPods for their model, until they have answered once. */
+    private fun askPairedModel() {
+        if (!podsConnected() || inCall || prefs.ownModelCertain || modelQueries >= MODEL_QUERIES) return
+        val now = SystemClock.elapsedRealtime()
+        if (modelQueries > 0 && now - modelQueriedAt < MODEL_QUERY_MS) return
+        val device = headphones?.let(::bluetoothDeviceOf) ?: return
+        modelQueries++
+        modelQueriedAt = now
+        modelReader.query(device)
+    }
+
+    private fun onPairedModel(address: String, modelCode: Int) {
+        if (address != prefs.ownPairAddress || prefs.ownModelCertain) return
+        if (modelCode != prefs.ownModelCode) {
+            // What was followed, and perhaps even locked, was someone else's.
+            prefs.ownPairLocked = false
+            prefs.ownModelCode = modelCode
+            restored = null
+            loadOwnPair()
+        }
+        prefs.ownModelCertain = true
+        publish()
     }
 
     private fun onStatus(heard: PodsScanner.Heard) {
@@ -358,7 +399,11 @@ class PodsService : Service() {
         if (heard.fromPaired) identifiedBySystem++
         val status = if (byKey) pairKeys!!.refine(heard.status, heard.record) else heard.status
 
-        val accepted = ownPair.accept(status.modelCode, rssi, podsConnected(), identity, now)
+        val certain = identity == OwnPairFilter.Identity.OWN
+        val locked = prefs.ownPairLocked
+        val accepted = ownPair.accept(status.modelCode, rssi, podsConnected(), identity, now) &&
+            (certain || senderLock.accept(heard.sender, status, rssi, now, locked))
+        if (certain && heard.sender != null) senderLock.follow(heard.sender, status, rssi, now)
         if (ownPair.model != prefs.ownModelCode) {
             // Learnt or corrected just now: what was followed so far no longer applies.
             prefs.ownModelCode = ownPair.model
@@ -370,7 +415,7 @@ class PodsService : Service() {
         }
         val before = tracker.snapshot(now)
         val minRssi = if (podsConnected()) CONNECTED_MIN_RSSI else NEARBY_MIN_RSSI
-        if (!tracker.offer(status, rssi, now, minRssi, identified = identity == OwnPairFilter.Identity.OWN)) {
+        if (!tracker.offer(status, rssi, now, minRssi, identified = certain || locked)) {
             if (rssi < minRssi) tooWeak++
             return
         }
@@ -433,6 +478,14 @@ class PodsService : Service() {
 
     private fun publish(tracked: PodsTracker.Tracked? = current(SystemClock.elapsedRealtime())) {
         AppState.pods.value = tracked
+        AppState.ownership.value = when {
+            tracked == null || tracked.status.model == PodModel.HEADSET || aapConnected || pairKeys != null ->
+                AppState.Ownership.NONE
+            prefs.ownPairLocked -> AppState.Ownership.LOCKED
+            // Levels from the last run say nothing about who is around now.
+            tracked.live -> AppState.Ownership.UNCONFIRMED
+            else -> AppState.Ownership.NONE
+        }
         AppState.identifying.value = isPods && !aapConnected && pairKeys == null && ownPair.learning
         updateNotification(tracked)
         // Only the AirPods' levels are remembered; other headphones report theirs at every connect.
@@ -935,6 +988,13 @@ class PodsService : Service() {
     /** No key and no address in here: the report is meant to be passed on. */
     private fun ownPairDiagnostics(): String = buildString {
         append(if (ownPair.learning) "尚未認出型號" else PodModel.fromCode(ownPair.model).label + "（%04X）".format(ownPair.model))
+        if (prefs.ownModelCertain) append("・耳機自己回報")
+        append("・").append(if (prefs.ownPairLocked) "已鎖定" else "未鎖定")
+        append("・詢問型號：").append(modelReader.lastResult)
+        if (isPods) headphones?.let(::bluetoothDeviceOf)?.let {
+            headsetReader.query(it)
+            append("・系統電量：").append(headsetReader.lastQuery)
+        }
         append("・專屬金鑰 ").append(
             when {
                 pairKeys == null -> "未設定"
@@ -1126,6 +1186,11 @@ class PodsService : Service() {
 
     companion object {
         private const val TAG = "PodsService"
+
+        /** The model is asked for a few times per connection of the service, then left alone. */
+        private const val MODEL_QUERIES = 4
+        private const val MODEL_QUERY_MS = 15_000L
+
         private const val NOTIFICATION_STATUS = 1
         private const val NOTIFICATION_POPUP = 2
         private const val NOTIFICATION_LOW_BATTERY = 3
@@ -1151,6 +1216,7 @@ class PodsService : Service() {
         private const val ACTION_FAST_SCAN = "io.github.chenfish666.podspanel.FAST_SCAN"
         private const val ACTION_SET_MODE = "io.github.chenfish666.podspanel.SET_MODE"
         private const val ACTION_CONNECTING = "io.github.chenfish666.podspanel.CONNECTING"
+        private const val ACTION_NOT_MINE = "io.github.chenfish666.podspanel.NOT_MINE"
         private const val ACTION_RETRY_DIRECT = "io.github.chenfish666.podspanel.RETRY_DIRECT"
 
         /** Long enough for headphones that are still connecting to show up as an audio device. */
@@ -1218,6 +1284,9 @@ class PodsService : Service() {
         fun testPopup(context: Context) = start(context, ACTION_TEST_POPUP)
         fun testAlarm(context: Context) = start(context, ACTION_TEST_ALARM)
         fun fastScan(context: Context) = start(context, ACTION_FAST_SCAN)
+
+        /** The pair shown is not the user's: drops it and looks for another one. */
+        fun notMine(context: Context) = start(context, ACTION_NOT_MINE)
 
         /** Has another go at the direct connection after it was given up on. */
         fun retryDirect(context: Context) = start(context, ACTION_RETRY_DIRECT)

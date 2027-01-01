@@ -102,6 +102,45 @@
                         android:text="@string/mode_adaptive" />
                 </com.google.android.material.button.MaterialButtonToggleGroup>
 
+                <LinearLayout
+                    android:id="@+id/ownAsk"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:visibility="gone">
+
+                    <TextView
+                        style="@style/Hint"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:text="@string/own_ask" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/ownNo"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/own_no" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/ownYes"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/own_yes" />
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/ownLocked"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/own_locked"
+                    android:visibility="gone" />
+
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/chooseModel"
                     style="@style/Widget.Material3.Button.TextButton"

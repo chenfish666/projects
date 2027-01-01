@@ -36,6 +36,12 @@ object AppState {
     /** True while AirPods are connected but it is not known yet which of the pairs in range they are. */
     val identifying = MutableStateFlow(false)
 
+    /** Whether the pair shown is known to be the user's. */
+    enum class Ownership { NONE, UNCONFIRMED, LOCKED }
+
+    /** NONE while no AirPods are shown, or while their identity is beyond doubt anyway. */
+    val ownership = MutableStateFlow(Ownership.NONE)
+
     /** What the scanner has seen so far; shown in the app so a problem can be told apart. */
     data class ScanInfo(
         val level: String = "",

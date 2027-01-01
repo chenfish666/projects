@@ -111,6 +111,16 @@ class Prefs(context: Context) {
         get() = store.getInt("$KEY_PAIR_MODEL/$ownPairAddress", OwnPairFilter.UNKNOWN_MODEL)
         set(v) = store.edit().putInt("$KEY_PAIR_MODEL/$ownPairAddress", v).apply()
 
+    /** True once the pair itself told the phone its model, see [io.github.chenfish666.podspanel.service.PairedModelReader]. */
+    var ownModelCertain: Boolean
+        get() = store.getBoolean("$KEY_PAIR_CERTAIN/$ownPairAddress", false)
+        set(v) = store.edit().putBoolean("$KEY_PAIR_CERTAIN/$ownPairAddress", v).apply()
+
+    /** True once the user confirmed that the levels shown are those of this pair. */
+    var ownPairLocked: Boolean
+        get() = store.getBoolean("$KEY_PAIR_LOCKED/$ownPairAddress", false)
+        set(v) = store.edit().putBoolean("$KEY_PAIR_LOCKED/$ownPairAddress", v).apply()
+
     /** The keys of that pair as text, see [io.github.chenfish666.podspanel.core.PairKeys], or null. */
     var ownPairKeys: String?
         get() = store.getString("$KEY_PAIR_KEYS/$ownPairAddress", null)
@@ -152,6 +162,8 @@ class Prefs(context: Context) {
         // which could be a stranger's; it is deliberately not carried over.
         private const val KEY_PAIR_MODEL = "pair_model"
         private const val KEY_PAIR_KEYS = "pair_keys"
+        private const val KEY_PAIR_CERTAIN = "pair_certain"
+        private const val KEY_PAIR_LOCKED = "pair_locked"
         const val KEY_LAST_STATUS = "last_status"
         const val KEY_DIRECT_FAILED_BUILD = "direct_failed_build"
         const val KEY_LOW_BATTERY = "low_battery"
