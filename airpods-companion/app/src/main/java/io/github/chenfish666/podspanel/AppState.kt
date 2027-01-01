@@ -68,6 +68,8 @@ object AppState {
         val headset: String = "",
         /** What is known about the user's own pair, and what is currently shown for it. */
         val own: String = "",
+        /** How long each step of the last connection took. */
+        val connect: String = "",
     ) {
         fun describe(): String = buildString {
             append("掃描方式：").append(level.ifEmpty { "未啟動" }).append(if (fast) "・快速" else "・省電")
@@ -79,6 +81,7 @@ object AppState {
             append("\n最近一筆：")
             append(lastFrameHex?.let { "$it（$lastFrameAgeSeconds 秒前）" } ?: "尚未收到")
             append("\n我的耳機：").append(own)
+            if (connect.isNotEmpty()) append("\n上次連線：").append(connect)
             append("\n直接連線：").append(direct.ifEmpty { "未嘗試" })
             if (headset.isNotEmpty()) append("\n其他耳機電量：").append(headset)
             if (calls.isNotEmpty()) append("\n通話紀錄：").append(calls)

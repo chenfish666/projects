@@ -44,6 +44,9 @@ enum class PodModel(val code: Int, val label: String, val dual: Boolean = true) 
     companion object {
         fun fromCode(code: Int): PodModel = entries.firstOrNull { it.code == code } ?: UNKNOWN
 
+        /** A pair of the model [code] about which nothing is known yet but that it is there. */
+        fun unreadStatus(code: Int): PodsStatus = headsetStatus(null).copy(modelCode = code, lid = LidState.UNKNOWN)
+
         /** The status of headphones of the [HEADSET] kind at [level] percent. */
         fun headsetStatus(level: Int?): PodsStatus = PodsStatus(
             modelCode = HEADSET.code, left = level, right = null, case = null,

@@ -411,7 +411,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             if (isXiaomi() && !prefs.store.getBoolean(KEY_AUTOSTART_SEEN, false)) {
-                add(SetupStep("自動啟動", "HyperOS 需要另外允許，重開機後才會自己啟動。", R.string.setup_open) {
+                add(SetupStep("自動啟動", "HyperOS 需要另外允許，耳機連上時才會自己啟動、跳出彈窗。", R.string.setup_open) {
                     prefs.store.edit().putBoolean(KEY_AUTOSTART_SEEN, true).apply()
                     val autostart = Intent().setComponent(
                         ComponentName(

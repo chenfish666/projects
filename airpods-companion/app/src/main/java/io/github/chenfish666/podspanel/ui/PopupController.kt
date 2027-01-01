@@ -47,8 +47,9 @@ class PopupController(
 
     fun allowed(): Boolean = Settings.canDrawOverlays(themed)
 
-    /** Shows the card, or refreshes it and restarts its timer when it is already up. */
     /**
+     * Shows the card, or refreshes it and restarts its timer when it is already up.
+     *
      * @param visibleMs how long the card stays before it closes by itself
      */
     fun show(status: PodsStatus, title: String, subtitle: String? = null, visibleMs: Long = VISIBLE_MS): Boolean {

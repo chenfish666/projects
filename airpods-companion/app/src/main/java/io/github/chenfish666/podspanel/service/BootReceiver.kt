@@ -30,25 +30,30 @@ class BootReceiver : BroadcastReceiver() {
 
             BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED ->
                 if (intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1) == BluetoothProfile.STATE_CONNECTED) {
-                    PodsService.onHeadphonesConnecting(context)
+                    PodsService.onHeadphonesConnecting(context, deviceOf(intent)?.address)
                 }
 
             // Fires for every Bluetooth device, watches and fitness bands included; only audio
             // devices are worth starting for.
             BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                }
+                val device = deviceOf(intent)
                 val major = try {
                     device?.bluetoothClass?.majorDeviceClass
                 } catch (e: SecurityException) {
                     null
                 }
-                if (major == BluetoothClass.Device.Major.AUDIO_VIDEO) PodsService.onHeadphonesConnecting(context)
+                if (major == BluetoothClass.Device.Major.AUDIO_VIDEO) {
+                    PodsService.onHeadphonesConnecting(context, device?.address)
+                }
             }
         }
     }
+
+    private fun deviceOf(intent: Intent): BluetoothDevice? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+        }
 }

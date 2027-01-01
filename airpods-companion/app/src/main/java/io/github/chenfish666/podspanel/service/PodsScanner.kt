@@ -126,7 +126,7 @@ class PodsScanner(
             } catch (e: RuntimeException) {
                 Log.w(TAG, "Flush failed: ${e.message}")
             }
-            handler.postDelayed(this, BATCH_FLUSH_MS)
+            handler.postDelayed(this, if (isFast(Recipe.BATCH)) BATCH_FLUSH_FAST_MS else BATCH_FLUSH_MS)
         }
     }
 
@@ -396,6 +396,9 @@ class PodsScanner(
         private const val DEDUPE_WINDOW = 64
         private const val BATCH_DELAY_MS = 1_000L
         private const val BATCH_FLUSH_MS = 2_000L
+
+        /** While levels are being waited for, e.g. just after connecting. */
+        private const val BATCH_FLUSH_FAST_MS = 1_000L
 
         /** Where [ResultReceiver] hands its results; set while the intent-based scan runs. */
         @Volatile

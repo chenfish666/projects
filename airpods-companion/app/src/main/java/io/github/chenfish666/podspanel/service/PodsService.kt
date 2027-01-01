@@ -37,6 +37,7 @@ import io.github.chenfish666.podspanel.core.AapProtocol
 import io.github.chenfish666.podspanel.core.AapState
 import io.github.chenfish666.podspanel.core.CallAudio
 import io.github.chenfish666.podspanel.core.ChipText
+import io.github.chenfish666.podspanel.core.ConnectTiming
 import io.github.chenfish666.podspanel.core.ConnectionState
 import io.github.chenfish666.podspanel.core.EarAutoPause
 import io.github.chenfish666.podspanel.core.LidState
@@ -76,6 +77,7 @@ class PodsService : Service() {
 
     private var headphones: AudioDeviceInfo? = null
     private var connectPopupUntil = 0L
+    private val connectTiming = ConnectTiming(SystemClock::elapsedRealtime)
     private var fastScanUntil = 0L
     private var lastPopupAt = -POPUP_GAP_MS
     private var mediaForeground = false
@@ -215,6 +217,8 @@ class PodsService : Service() {
             // The island is held back while the card is up, so that the one hands over to the other.
             onDismissed = {
                 lastPopupClosedAt = SystemClock.elapsedRealtime()
+                // The card for this connection has been and gone; the island need not wait for it.
+                connectPopupUntil = 0
                 if (started && !destroyed) publish()
             },
         )
@@ -250,9 +254,14 @@ class PodsService : Service() {
         if (!started) {
             started = true
             connectionStart = intent?.action == ACTION_CONNECTING
+            if (connectionStart) connectTiming.onLinkUp(intent?.getStringExtra(EXTRA_ADDRESS))
             begin()
+        } else if (intent?.action == ACTION_CONNECTING && headphones == null) {
+            connectTiming.onLinkUp(intent.getStringExtra(EXTRA_ADDRESS))
+            listenClosely()
         }
         when (intent?.action) {
+            ACTION_CONNECTING -> onLinkUp(intent.getStringExtra(EXTRA_ADDRESS))
             ACTION_TEST_POPUP -> showPopup(
                 AppState.pods.value?.status
                     ?: if (headsetConnected()) PodModel.headsetStatus(DEMO_HEADSET_LEVEL) else DEMO_STATUS,
@@ -299,6 +308,10 @@ class PodsService : Service() {
         // Listening before looking at the headphones, so that no report falls in between.
         headsetReader.start()
         modelReader.start()
+        // Settled before the first scan: the system allows an app only a few scan starts, and
+        // changing over costs time just when the levels are wanted.
+        mainRecipe = baseRecipe()
+        if (connectionStart) fastScanUntil = SystemClock.elapsedRealtime() + FAST_SCAN_MS
         // Started because headphones are connecting: treat them as newly connected, popup included.
         refreshHeadphones(initial = !connectionStart)
         audio.registerAudioDeviceCallback(deviceCallback, handler)
@@ -311,7 +324,6 @@ class PodsService : Service() {
         alarm.start()
         callMonitor.start()
         checkCall()
-        mainRecipe = baseRecipe()
         expectBroadcasts()
         applySettings()
         handler.post(tick)
@@ -420,6 +432,7 @@ class PodsService : Service() {
             return
         }
         this.accepted++
+        connectTiming.onLevels()
         val after = current(now) ?: return
         publish(after)
         popup.update(after.status)
@@ -432,7 +445,7 @@ class PodsService : Service() {
             lidJustClosed && popup.showing -> popup.dismiss(intoIsland = false)
             prefs.popupOnConnect && now < connectPopupUntil -> {
                 connectPopupUntil = 0
-                showPopup(after.status, subtitle = headphones?.let { "已連線" })
+                showPopup(after.status, subtitle = "已連線")
             }
             prefs.popupOnLidOpen && lidJustOpened && rssi >= LID_POPUP_MIN_RSSI ->
                 showPopup(after.status, visibleMs = LID_POPUP_MS)
@@ -738,7 +751,10 @@ class PodsService : Service() {
         val now = SystemClock.elapsedRealtime()
         if (!force && !popup.showing && now - lastPopupAt < POPUP_GAP_MS) return
         lastPopupAt = now
-        if (popup.show(status, displayName(status), subtitle, visibleMs)) return
+        if (popup.show(status, displayName(status), subtitle, visibleMs)) {
+            connectTiming.onCard()
+            return
+        }
 
         // Without permission to draw over other apps, a heads-up notification is the next best thing.
         val notification = NotificationCompat.Builder(this, Channels.POPUP)
@@ -781,18 +797,57 @@ class PodsService : Service() {
         }
     }
 
+    /**
+     * The Bluetooth link to a device came up. Sound follows a second or more later, but when it
+     * is the user's own AirPods there is no need to wait for that: this is the moment from which
+     * the system shows them as connected.
+     */
+    private fun onLinkUp(address: String?) {
+        if (headphones != null || address == null || address != prefs.ownPairAddress) return
+        if (!prefs.popupOnConnect) return
+        val now = SystemClock.elapsedRealtime()
+        connectPopupUntil = now + CONNECT_POPUP_WINDOW_MS
+        showPopupAhead(now)
+    }
+
     private fun onHeadphonesConnected() {
         val now = SystemClock.elapsedRealtime()
-        fastScanUntil = now + FAST_SCAN_MS
-        expectBroadcasts()
-        updateScan()
+        connectTiming.onHeadphones()
+        listenClosely()
         if (!prefs.popupOnConnect) return
         val live = current(now)?.takeIf { it.live }
         if (live != null) {
             showPopup(live.status, subtitle = "已連線")
         } else {
-            // The levels are not known yet; show the popup with the first broadcast that arrives.
+            // The levels are not known yet; the first broadcast that arrives fills them in.
             connectPopupUntil = now + CONNECT_POPUP_WINDOW_MS
+            if (podsConnected()) showPopupAhead(now)
+        }
+    }
+
+    /** Scans as fast as possible for a while, because headphones are connecting. */
+    private fun listenClosely() {
+        fastScanUntil = SystemClock.elapsedRealtime() + FAST_SCAN_MS
+        expectBroadcasts()
+        updateScan()
+    }
+
+    /**
+     * Shows the card before any level has arrived, so that it comes with the connection. HyperOS
+     * hands over broadcasts up to 15 seconds late, and a card that waits for them seems broken.
+     * Until then it shows the levels of last time, and says so.
+     *
+     * Only as a card: the notification that stands in for it cannot be corrected unnoticed, so
+     * that one still waits for the first broadcast.
+     */
+    private fun showPopupAhead(now: Long) {
+        if (popup.showing || now - lastPopupAt < POPUP_GAP_MS) return
+        val remembered = restored?.status
+        val status = remembered ?: PodModel.unreadStatus(prefs.ownModelCode)
+        val subtitle = if (remembered != null) "已連線 · 上次的電量，更新中" else "已連線 · 正在讀取電量"
+        if (popup.show(status, displayName(status), subtitle, WAITING_POPUP_MS)) {
+            lastPopupAt = now
+            connectTiming.onCard()
         }
     }
 
@@ -1027,6 +1082,7 @@ class PodsService : Service() {
             calls = callLog.joinToString("") { "\n  $it" },
             headset = headsetDiagnostics(now),
             own = ownPairDiagnostics(),
+            connect = connectTiming.describe(),
             direct = when {
                 !prefs.directEnabled -> "已在設定中關閉"
                 inCall && headphones != null -> "通話中暫停"
@@ -1199,6 +1255,9 @@ class PodsService : Service() {
         private const val HANDOVER_MS = 3_000L
         private const val ISLAND_RENEW_MS = 60_000L
         private const val CONNECT_POPUP_MS = 4_000L
+
+        /** How long the card waits for levels to arrive; HyperOS keeps its own card up as long. */
+        private const val WAITING_POPUP_MS = 8_000L
         private const val LID_POPUP_MS = 8_000L
         private const val CALL_LOG_SIZE = 8
 
@@ -1222,6 +1281,7 @@ class PodsService : Service() {
         /** Long enough for headphones that are still connecting to show up as an audio device. */
         private const val IDLE_STOP_MS = 30_000L
         private const val EXTRA_MODE = "mode"
+        private const val EXTRA_ADDRESS = "address"
 
         /** Service that every Apple headset announces over classic Bluetooth. */
         private val APPLE_SERVICE = java.util.UUID.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a")
@@ -1269,9 +1329,9 @@ class PodsService : Service() {
          * Starts the service if it may run. Without the Bluetooth permission the system refuses
          * to put it in the foreground, so in that case this does nothing.
          */
-        fun start(context: Context, action: String? = null): Boolean {
+        fun start(context: Context, action: String? = null, extras: Intent.() -> Unit = {}): Boolean {
             if (!Permissions.hasBluetooth(context)) return false
-            val intent = Intent(context, PodsService::class.java).setAction(action)
+            val intent = Intent(context, PodsService::class.java).setAction(action).apply(extras)
             return try {
                 ContextCompat.startForegroundService(context, intent)
                 true
@@ -1291,8 +1351,9 @@ class PodsService : Service() {
         /** Has another go at the direct connection after it was given up on. */
         fun retryDirect(context: Context) = start(context, ACTION_RETRY_DIRECT)
 
-        /** Called when the system reports Bluetooth headphones connecting. */
-        fun onHeadphonesConnecting(context: Context) = start(context, ACTION_CONNECTING)
+        /** Called when the system reports Bluetooth headphones connecting, with their address. */
+        fun onHeadphonesConnecting(context: Context, address: String?) =
+            start(context, ACTION_CONNECTING) { putExtra(EXTRA_ADDRESS, address) }
 
         fun setListeningMode(context: Context, mode: AapProtocol.ListeningMode) {
             if (!Permissions.hasBluetooth(context)) return
